@@ -30,6 +30,12 @@ pub enum AppError {
         /// Missing capability.
         capability: Capability,
     },
+    /// A workload operation could not safely proceed.
+    #[error("{reason}")]
+    WorkloadRejected {
+        /// Static, caller-safe diagnostic without backend output.
+        reason: &'static str,
+    },
     /// A configured capability failed.
     #[error("capability {capability:?} failed: {message}")]
     CapabilityFailed {

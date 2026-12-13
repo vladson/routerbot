@@ -105,10 +105,35 @@ fn build_registry(
         bail!("media index adapter {name} is not supported by this runtime yet");
     }
     if let Some(name) = config.capabilities().workload() {
-        bail!("workload adapter {name} is not supported by this runtime yet");
+        #[cfg(feature = "kubernetes")]
+        {
+            registry = registry.with_workload(cluster(config, name)?);
+        }
+        #[cfg(not(feature = "kubernetes"))]
+        bail!("workload adapter {name} requires the kubernetes feature");
     }
 
     Ok((registry, permissions))
+}
+
+#[cfg(feature = "kubernetes")]
+fn cluster(
+    config: &RouterbotConfig,
+    name: &str,
+) -> Result<routerbot_adapter_kubernetes::KubernetesAdapter> {
+    use routerbot_adapter_kubernetes::{Credentials, KubernetesAdapter};
+    use routerbot_config::KubernetesAuth;
+    let credentials = match config.adapters().get(name) {
+        Some(AdapterConfig::Kubernetes { authentication: KubernetesAuth::InCluster, .. }) => {
+            Credentials::InCluster
+        }
+        Some(AdapterConfig::Kubernetes {
+            authentication: KubernetesAuth::Kubeconfig,
+            kubeconfig_path: Some(path),
+        }) => Credentials::Kubeconfig(path.clone()),
+        _ => bail!("invalid Kubernetes adapter {name}"),
+    };
+    Ok(KubernetesAdapter::new(credentials))
 }
 
 #[cfg(feature = "telegram")]

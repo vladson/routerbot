@@ -247,10 +247,28 @@ pub enum TransmissionProtocol {
     JsonRpc,
 }
 
+/// Select a single Kubernetes authentication source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KubernetesAuth {
+    /// Mounted service account.
+    InCluster,
+    /// Explicit kubeconfig file.
+    Kubeconfig,
+}
+
 /// Configuration for a concrete adapter instance.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum AdapterConfig {
+    /// Kubernetes API connection.
+    #[serde(rename = "kubernetes")]
+    Kubernetes {
+        /// Credential selection, without fallback.
+        authentication: KubernetesAuth,
+        /// Absolute file path required only in kubeconfig mode.
+        kubeconfig_path: Option<PathBuf>,
+    },
     /// Transmission JSON-RPC endpoint.
     #[serde(rename = "transmission.rpc")]
     TransmissionRpc {
@@ -371,6 +389,15 @@ impl AdapterConfig {
                 }
                 Ok(())
             }
+            Self::Kubernetes { authentication, kubeconfig_path } => {
+                match (authentication, kubeconfig_path) {
+                    (KubernetesAuth::InCluster, None) => Ok(()),
+                    (KubernetesAuth::Kubeconfig, Some(path)) if path.is_absolute() => Ok(()),
+                    _ => Err(ConfigError::validation(format!(
+                        "adapters.{name} requires an absolute kubeconfig_path only for kubeconfig authentication"
+                    ))),
+                }
+            }
             Self::KeeneticDlna => Ok(()),
             Self::KeeneticLocal { ndmc_path } => {
                 if !ndmc_path.is_absolute() {
@@ -438,7 +465,9 @@ impl CapabilityBindings {
         validate_binding(adapters, "capabilities.media_index", self.media_index(), |adapter| {
             matches!(adapter, AdapterConfig::KeeneticDlna)
         })?;
-        validate_binding(adapters, "capabilities.workload", self.workload(), |_| false)
+        validate_binding(adapters, "capabilities.workload", self.workload(), |adapter| {
+            matches!(adapter, AdapterConfig::Kubernetes { .. })
+        })
     }
 }
 
