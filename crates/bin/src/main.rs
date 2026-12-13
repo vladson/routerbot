@@ -102,7 +102,7 @@ fn build_registry(
     }
 
     if let Some(name) = config.capabilities().media_index() {
-        registry = bind_media(config, name, registry)?;
+        registry = bind_media(config, name, &registry)?;
         permissions.push(Permission::RescanMedia);
     }
     if let Some(name) = config.capabilities().workload() {
@@ -121,7 +121,7 @@ fn build_registry(
 fn bind_media(
     config: &RouterbotConfig,
     name: &str,
-    registry: CapabilityRegistry,
+    registry: &CapabilityRegistry,
 ) -> Result<CapabilityRegistry> {
     match config.adapters().get(name) {
         #[cfg(feature = "dlna-k8s")]
@@ -142,7 +142,7 @@ fn bind_media(
                 cluster(config, kubernetes_adapter)?,
                 target,
             );
-            Ok(registry.with_media_index(adapter))
+            Ok(registry.clone().with_media_index(adapter))
         }
         #[cfg(not(feature = "dlna-k8s"))]
         Some(AdapterConfig::KubernetesDlna { .. }) => {
