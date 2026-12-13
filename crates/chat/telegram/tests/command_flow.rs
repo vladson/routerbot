@@ -54,3 +54,34 @@ async fn parsed_telegram_command_runs_through_application_service() {
     );
     assert_eq!(format_command_response(&response), "Torrent added: hash-123");
 }
+
+#[tokio::test]
+async fn listing_requires_only_read_permission() {
+    let service = CommandService::new(
+        CapabilityRegistry::new().with_downloads(MockDownloads),
+        AuthzService::allow_permissions([Permission::ListDownloads]),
+    );
+    let command = TelegramCommand::parse("/downloads", None).unwrap().unwrap();
+    let response = service.execute(command.into_bot_command().unwrap()).await.unwrap();
+    assert_eq!(format_command_response(&response), "No downloads.");
+}
+
+#[tokio::test]
+async fn bare_stop_only_lists_and_explicit_stop_keeps_the_id() {
+    let registry = CapabilityRegistry::new().with_downloads(MockDownloads);
+    let service = CommandService::new(
+        registry,
+        AuthzService::allow_permissions([Permission::ListDownloads, Permission::StopDownload]),
+    );
+    let picker = TelegramCommand::parse("/stop", None).unwrap().unwrap();
+    assert_eq!(picker, TelegramCommand::SelectStop);
+    assert_eq!(
+        service.execute(picker.into_bot_command().unwrap()).await.unwrap(),
+        CommandResponse::Downloads(vec![])
+    );
+    let direct = TelegramCommand::parse("/stop hash-123", None).unwrap().unwrap();
+    assert_eq!(
+        service.execute(direct.into_bot_command().unwrap()).await.unwrap(),
+        CommandResponse::DownloadStopped(DownloadId::new("hash-123").unwrap())
+    );
+}

@@ -1454,6 +1454,8 @@ dependencies = [
  "reqwest",
  "routerbot-app",
  "routerbot-core",
+ "serde",
+ "serde_json",
  "thiserror",
  "tokio",
  "transmission-rpc",

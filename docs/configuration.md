@@ -27,14 +27,17 @@ device control to the router-local Keenetic CLI. Adapter implementations determi
 the exact runtime operations; configuration never accepts arbitrary chat-provided
 commands.
 
-The initial Transmission adapter targets the legacy protocol used by Transmission
-3.00 / RPC 16 on Keenetic. It supports magnet and torrent URL additions, download
-status listing, stopping torrents, and removing torrents by their stable hash.
-Removal explicitly distinguishes preserving local data from deleting it; data
-deletion is a dangerous action that requires confirmation at the chat boundary.
-HTTP Basic credentials are installed as a sensitive HTTP header and are never stored
-in the underlying RPC client's loggable authentication type. JSON-RPC 2.0 support for
-Transmission 4.1 and later is a future compatibility stage.
+## Transmission
+
+Select the protocol on each `transmission.rpc` adapter.
+
+- Omit `protocol` or use `protocol: legacy` for Transmission 3.00 (RPC 16) on Keenetic.
+- Use `protocol: json_rpc` for Transmission 4.1 (JSON-RPC 2.0, tested with 4.1.4).
+
+Routerbot uses the selected protocol for every request. Both clients support magnet
+and torrent URL additions, listing, stopping and removing downloads by stable hash.
+Removal preserves local data unless the caller requests deletion and confirms it.
+Both clients send HTTP Basic credentials in a sensitive header.
 
 Example configuration files live under `examples/`.
 
@@ -43,6 +46,33 @@ then falls back to `/opt/etc/routerbot/config.yaml`. Use `--check-config` to loa
 file, resolve referenced secrets, and construct enabled adapters without contacting
 Telegram. Transmission `username_env` and `password_env` must either both be set or
 both be omitted.
+
+## Run locally against k3s
+
+Copy `examples/config.k3s.yaml` to a private path outside the repository. Set
+`auth.allow_users` to a list containing your numeric Telegram user ID. The example
+denies everyone until an allowlist is populated. Allowed users can modify downloads.
+
+In one terminal, keep a loopback port forward open for the Transmission pod.
+Replace the namespace and pod placeholders with the values for your cluster.
+
+```sh
+kubectl -n <namespace> port-forward pod/<pod> 19091:9091
+```
+
+In another terminal, load `ROUTERBOT_TELEGRAM_TOKEN`, `TRANSMISSION_USERNAME`
+and `TRANSMISSION_PASSWORD` into the environment from a protected source.
+Set `ROUTERBOT_CONFIG` to the private copy's path. The optional live test lists
+downloads and prints only the count. The last command starts Telegram polling.
+
+```sh
+cargo run --bin routerbot -- --check-config
+TRANSMISSION_ENDPOINT=http://127.0.0.1:19091/transmission/rpc \
+  cargo test -p routerbot-adapter-transmission --test live -- --ignored --nocapture
+cargo run --bin routerbot
+```
+
+Send `/downloads` in a private chat with the bot to verify the full path.
 
 ## Telegram Commands
 
@@ -54,12 +84,24 @@ The Telegram adapter supports:
 /status
 /downloads
 /add <magnet-or-http(s)-url>
-/stop <download-id>
+/stop [download-id]
 /remove <download-id> [--delete-data]
 /rescan
 /reboot
 ```
 
 `/reboot` and `/remove <download-id> --delete-data` require confirmation through
-inline buttons. The initial adapter uses explicit download identifiers; interactive
-download selection and torrent file uploads are not yet supported.
+inline buttons. `/downloads` shows five items per page and counts across the full list.
+**Active** includes downloading and seeding even at zero speed. **Completed**
+shows finished, non-seeding items. **All** also includes queued, paused, stopped
+and failed downloads. Use **Prev**, **Next** or **Refresh** to update the same
+message. Identical names have a short hash suffix for identification.
+
+Use `/stop` to list active downloads. Only the requester can use the picker.
+Tap **Stop 1** to immediately stop the first displayed torrent without deleting
+its data. The bot checks that the selected hash is still downloading or seeding.
+If it has disappeared or become inactive, run `/stop` again for a fresh list.
+
+For direct `/stop <download-id>` and `/remove` commands, use the full hash from
+Transmission or the `/add` response. Short suffixes are display-only.
+Torrent file uploads are not yet supported.

@@ -6,18 +6,24 @@ use std::{
     time::Instant,
 };
 
-use routerbot_app::{AppError, CommandService};
-use routerbot_core::{ActionRisk, BotCommand};
+use routerbot_app::{AppError, CommandResponse, CommandService};
+use routerbot_core::{ActionRisk, BotCommand, DownloadId};
 use teloxide::{
     dispatching::{UpdateFilterExt, UpdateHandler},
-    payloads::{AnswerCallbackQuerySetters, EditMessageReplyMarkupSetters, SendMessageSetters},
+    payloads::{
+        AnswerCallbackQuerySetters, EditMessageReplyMarkupSetters, EditMessageTextSetters,
+        SendMessageSetters,
+    },
     prelude::{Bot, CallbackQuery, Dispatcher, Message, Requester},
-    types::{InlineKeyboardButton, InlineKeyboardMarkup, Me, MessageId, Update},
+    types::{
+        InlineKeyboardButton, InlineKeyboardButtonKind, InlineKeyboardMarkup, Me, MessageId, Update,
+    },
 };
 
 use crate::{
     TelegramAccessPolicy, TelegramCommand,
     confirmation::{ConfirmationKey, ConfirmationResolution, ConfirmationStore},
+    downloads::{View, is_active},
     format::{format_app_error, format_command_response, format_confirmation},
 };
 
@@ -95,6 +101,15 @@ async fn handle_message(
         bot.send_message(message.chat.id, ACCESS_DENIED).await?;
         return Ok(());
     }
+    let view = if command == TelegramCommand::SelectStop {
+        let Some(user) = user_id else {
+            bot.send_message(message.chat.id, ACCESS_DENIED).await?;
+            return Ok(());
+        };
+        View::stop_picker(user, 0)
+    } else {
+        View::default()
+    };
     let command = match command.into_bot_command() {
         Ok(command) => command,
         Err(error) => {
@@ -132,7 +147,104 @@ async fn handle_message(
         return Ok(());
     }
 
-    execute_and_reply(&bot, message.chat.id, command, &state.command_service).await
+    execute_and_reply(&bot, message.chat.id, command, view, &state.command_service).await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Callback {
+    Downloads(View),
+    Stop(DownloadId),
+    Confirmation(bool),
+}
+
+fn parse_callback(
+    policy: &TelegramAccessPolicy,
+    chat: i64,
+    user: u64,
+    data: &str,
+) -> Result<Callback, &'static str> {
+    if !policy.is_allowed(chat, Some(user)) {
+        return Err(ACCESS_DENIED);
+    }
+    if let Some((kind, rest)) = data.split_once(':')
+        && matches!(kind, "stop" | "picker")
+    {
+        let (owner, value) = rest.split_once(':').ok_or("Invalid button.")?;
+        if u64::from_str_radix(owner, 16) != Ok(user) {
+            return Err(ACCESS_DENIED);
+        }
+        if kind == "picker" {
+            let page = value.parse().map_err(|_| "Invalid page.")?;
+            return Ok(Callback::Downloads(View::stop_picker(user, page)));
+        }
+        return DownloadId::new(value).map(Callback::Stop).map_err(|_| "Invalid download.");
+    }
+    match data {
+        CONFIRM_CALLBACK => Ok(Callback::Confirmation(true)),
+        CANCEL_CALLBACK => Ok(Callback::Confirmation(false)),
+        _ => View::parse(data).map(Callback::Downloads).ok_or("Invalid button."),
+    }
+}
+
+async fn update_downloads(
+    bot: &Bot,
+    query: CallbackQuery,
+    chat_id: teloxide::types::ChatId,
+    message_id: MessageId,
+    view: View,
+    service: &CommandService,
+) -> HandlerResult {
+    let downloads = match service.execute(BotCommand::ListDownloads).await {
+        Ok(CommandResponse::Downloads(downloads)) => downloads,
+        Ok(_) => unreachable!("ListDownloads always returns downloads"),
+        Err(error) => {
+            log_app_error(&error);
+            return answer_callback(bot, query, format_app_error(&error), true).await;
+        }
+    };
+    let page = view.render(&downloads);
+    match bot.edit_message_text(chat_id, message_id, page.text).reply_markup(page.keyboard).await {
+        Ok(_) => {
+            bot.answer_callback_query(query.id).await?;
+        }
+        Err(teloxide::RequestError::Api(teloxide::ApiError::MessageNotModified)) => {
+            answer_callback(bot, query, "Up to date.", false).await?;
+        }
+        Err(error) => {
+            answer_callback(
+                bot,
+                query,
+                "Could not update this message. Run the command again.",
+                true,
+            )
+            .await?;
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
+async fn stop_selected(service: &CommandService, id: DownloadId) -> Result<String, AppError> {
+    let command = BotCommand::StopDownload { id: id.clone() };
+    service.authorize(&command)?;
+    let CommandResponse::Downloads(downloads) = service.execute(BotCommand::ListDownloads).await?
+    else {
+        unreachable!("ListDownloads always returns downloads")
+    };
+    let Some(download) = downloads.iter().find(|row| row.id() == &id && is_active(row.state()))
+    else {
+        return Ok("That download is no longer active. Use /stop to choose again.".to_owned());
+    };
+    service.execute(command).await?;
+    Ok(format!("Stopped {}", crate::format::truncate_utf16(download.name().to_owned(), 180)))
+}
+
+fn has_button(keyboard: &InlineKeyboardMarkup, data: &str) -> bool {
+    keyboard
+        .inline_keyboard
+        .iter()
+        .flatten()
+        .any(|b| matches!(&b.kind, InlineKeyboardButtonKind::CallbackData(value) if value == data))
 }
 
 async fn handle_callback(
@@ -147,18 +259,47 @@ async fn handle_callback(
     let chat_id = message.chat().id;
     let message_id = message.id();
     let user_id = query.from.id.0;
-    if !state.access_policy.is_allowed(chat_id.0, Some(user_id)) {
-        answer_callback(&bot, query, ACCESS_DENIED, true).await?;
-        return Ok(());
+    let data = query.data.as_deref().unwrap_or_default();
+    let callback = match parse_callback(&state.access_policy, chat_id.0, user_id, data) {
+        Ok(callback) => callback,
+        Err(reason) => return answer_callback(&bot, query, reason, true).await,
+    };
+    // Clients can supply arbitrary data. Reject selections and navigation from other keyboards.
+    if !matches!(callback, Callback::Confirmation(_))
+        && !message
+            .regular_message()
+            .and_then(Message::reply_markup)
+            .is_some_and(|kb| has_button(kb, data))
+    {
+        return answer_callback(&bot, query, "This button is no longer available.", true).await;
     }
-
-    let confirm = match query.data.as_deref() {
-        Some(CONFIRM_CALLBACK) => true,
-        Some(CANCEL_CALLBACK) => false,
-        _ => {
-            answer_callback(&bot, query, "Invalid confirmation.", true).await?;
+    let confirm = match callback {
+        Callback::Stop(id) => {
+            bot.answer_callback_query(query.id).await?;
+            let text = match stop_selected(&state.command_service, id).await {
+                Ok(text) => text,
+                Err(error) => {
+                    log_app_error(&error);
+                    format_app_error(&error).to_owned()
+                }
+            };
+            bot.edit_message_text(chat_id, message_id, text)
+                .reply_markup(InlineKeyboardMarkup::default())
+                .await?;
             return Ok(());
         }
+        Callback::Downloads(view) => {
+            return update_downloads(
+                &bot,
+                query,
+                chat_id,
+                message_id,
+                view,
+                &state.command_service,
+            )
+            .await;
+        }
+        Callback::Confirmation(confirm) => confirm,
     };
     let resolution =
         state.confirmations.lock().expect("confirmation store lock must not be poisoned").resolve(
@@ -206,9 +347,15 @@ async fn execute_and_reply(
     bot: &Bot,
     chat_id: teloxide::types::ChatId,
     command: BotCommand,
+    view: View,
     command_service: &CommandService,
 ) -> HandlerResult {
     let text = match command_service.execute(command).await {
+        Ok(CommandResponse::Downloads(downloads)) => {
+            let page = view.render(&downloads);
+            bot.send_message(chat_id, page.text).reply_markup(page.keyboard).await?;
+            return Ok(());
+        }
         Ok(response) => format_command_response(&response),
         Err(error) => {
             log_app_error(&error);
@@ -261,7 +408,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn download_callbacks_require_access_and_only_accept_view_parameters() {
+        let policy = TelegramAccessPolicy::new([], [42]);
+        let data = "downloads:Active:1";
+        assert_eq!(parse_callback(&policy, 1, 7, data), Err(ACCESS_DENIED));
+        assert!(matches!(parse_callback(&policy, 1, 42, data), Ok(Callback::Downloads(_))));
+        for invalid in ["downloads:remove:0", "downloads:Active:-1", "downloads:Active:1:stop"] {
+            assert!(parse_callback(&policy, 1, 42, invalid).is_err());
+        }
+        assert_eq!(
+            parse_callback(&policy, 1, 42, CONFIRM_CALLBACK),
+            Ok(Callback::Confirmation(true))
+        );
+    }
+
+    #[test]
     fn dispatcher_schema_can_be_constructed() {
         let _handler = handler_tree();
     }
 }
+
+#[cfg(test)]
+mod stop_tests;

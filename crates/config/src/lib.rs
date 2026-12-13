@@ -236,6 +236,17 @@ impl AdapterConfigs {
     }
 }
 
+/// Wire protocol for a Transmission adapter.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransmissionProtocol {
+    /// Transmission 3.00 RPC 16.
+    #[default]
+    Legacy,
+    /// Transmission 4.1 JSON-RPC 2.0.
+    JsonRpc,
+}
+
 /// Configuration for a concrete adapter instance.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -243,6 +254,9 @@ pub enum AdapterConfig {
     /// Transmission JSON-RPC endpoint.
     #[serde(rename = "transmission.rpc")]
     TransmissionRpc {
+        /// Wire protocol, defaulting to legacy RPC.
+        #[serde(default)]
+        protocol: TransmissionProtocol,
         /// Transmission RPC URL.
         endpoint: String,
         /// Optional environment variable containing the RPC username.
@@ -336,7 +350,7 @@ impl fmt::Debug for SecretValue {
 impl AdapterConfig {
     fn validate(&self, name: &str) -> Result<(), ConfigError> {
         match self {
-            Self::TransmissionRpc { endpoint, username_env, password_env } => {
+            Self::TransmissionRpc { endpoint, username_env, password_env, .. } => {
                 if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
                     return Err(ConfigError::validation(format!(
                         "adapters.{name}.endpoint must be an HTTP or HTTPS URL"

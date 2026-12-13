@@ -7,6 +7,7 @@
 mod access;
 mod command;
 mod confirmation;
+mod downloads;
 mod format;
 mod runtime;
 
