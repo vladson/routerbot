@@ -3,7 +3,7 @@
 use crate::DomainError;
 
 /// A torrent source normalized before adapter execution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum TorrentSource {
     /// A magnet URI.
     Magnet(String),
@@ -11,6 +11,19 @@ pub enum TorrentSource {
     Url(String),
     /// The name of a received torrent file.
     TorrentFileName(String),
+    /// Raw bencoded metainfo from an uploaded torrent document.
+    Metainfo(Vec<u8>),
+}
+
+impl std::fmt::Debug for TorrentSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Magnet(_) => "Magnet([redacted])",
+            Self::Url(_) => "Url([redacted])",
+            Self::TorrentFileName(_) => "TorrentFileName([redacted])",
+            Self::Metainfo(_) => "Metainfo([redacted])",
+        })
+    }
 }
 
 /// A stable download identifier.
@@ -44,7 +57,7 @@ impl DownloadId {
 }
 
 /// The normalized state of a download.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DownloadState {
     /// The download is queued.
     Queued,

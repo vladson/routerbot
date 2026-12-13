@@ -8,9 +8,9 @@ use url::Url;
 const HELP_USAGE: &str = "Usage: /help";
 const STATUS_USAGE: &str = "Usage: /status";
 const DOWNLOADS_USAGE: &str = "Usage: /downloads";
-const ADD_USAGE: &str = "Usage: /add <magnet-or-http(s)-url>";
+const ADD_USAGE: &str = "Send a .torrent document, paste a magnet, or use /add <magnet-or-url>.";
 const STOP_USAGE: &str = "Usage: /stop [download-id]";
-const REMOVE_USAGE: &str = "Usage: /remove <download-id> [--delete-data]";
+const REMOVE_USAGE: &str = "Usage: /remove [download-id] [--keep-data | --delete-data]";
 const RESCAN_USAGE: &str = "Usage: /rescan";
 const REBOOT_USAGE: &str = "Usage: /reboot";
 
@@ -29,6 +29,11 @@ pub enum TelegramCommand {
     SelectStop,
     /// Stop a download.
     Stop(String),
+    /// Select a download to remove.
+    SelectRemove {
+        /// Whether to offer deletion as the default.
+        delete_data: bool,
+    },
     /// Remove a download.
     Remove {
         /// Stable download identifier.
@@ -57,6 +62,9 @@ impl TelegramCommand {
         bot_username: Option<&str>,
     ) -> Result<Option<Self>, TelegramCommandParseError> {
         let text = text.trim();
+        if text.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("magnet:?")) {
+            return one_argument(text, ADD_USAGE).map(|value| Some(Self::Add(value)));
+        }
         if !text.starts_with('/') {
             return Ok(None);
         }
@@ -96,7 +104,9 @@ impl TelegramCommand {
         match self {
             Self::Help => Ok(BotCommand::Help),
             Self::Status => Ok(BotCommand::ShowStatus),
-            Self::Downloads | Self::SelectStop => Ok(BotCommand::ListDownloads),
+            Self::Downloads | Self::SelectStop | Self::SelectRemove { .. } => {
+                Ok(BotCommand::ListDownloads)
+            }
             Self::Add(value) => Ok(BotCommand::AddTorrent { source: parse_source(value)? }),
             Self::Stop(id) => Ok(BotCommand::StopDownload { id: parse_download_id(id)? }),
             Self::Remove { id, delete_data } => {
@@ -130,20 +140,37 @@ fn one_argument(arguments: &str, usage: &'static str) -> Result<String, Telegram
 
 fn parse_remove(arguments: &str) -> Result<TelegramCommand, TelegramCommandParseError> {
     let parts = arguments.split_whitespace().collect::<Vec<_>>();
-    match parts.as_slice() {
-        [id] => Ok(TelegramCommand::Remove { id: (*id).to_owned(), delete_data: false }),
-        [id, "--delete-data"] => {
-            Ok(TelegramCommand::Remove { id: (*id).to_owned(), delete_data: true })
+    let (ids, delete_data) = match parts.as_slice() {
+        [ids @ .., "--keep-data"] => (ids, false),
+        [ids @ .., "--delete-data"] | ids => (ids, true),
+    };
+    match ids {
+        [] => Ok(TelegramCommand::SelectRemove { delete_data }),
+        [id] if !id.starts_with('-') => {
+            Ok(TelegramCommand::Remove { id: (*id).to_owned(), delete_data })
         }
         _ => Err(TelegramCommandParseError::new(REMOVE_USAGE)),
     }
+}
+
+fn is_magnet(url: &Url) -> bool {
+    url.query_pairs().any(|(key, value)| {
+        if !key.eq_ignore_ascii_case("xt") {
+            return false;
+        }
+        let topic = value.to_ascii_lowercase();
+        ["urn:btih:", "urn:btmh:"]
+            .iter()
+            .any(|prefix| topic.strip_prefix(prefix).is_some_and(|hash| !hash.is_empty()))
+    })
 }
 
 fn parse_source(value: String) -> Result<TorrentSource, TelegramCommandParseError> {
     let url = Url::parse(&value)
         .map_err(|_| TelegramCommandParseError::new("The torrent source is not a valid URL."))?;
     match url.scheme() {
-        "magnet" => Ok(TorrentSource::Magnet(value)),
+        "magnet" if is_magnet(&url) => Ok(TorrentSource::Magnet(value)),
+        "magnet" => Err(TelegramCommandParseError::new("Expected a BitTorrent magnet link.")),
         "http" | "https" => Ok(TorrentSource::Url(value)),
         _ => Err(TelegramCommandParseError::new(
             "Only magnet, HTTP, and HTTPS torrent sources are supported.",
@@ -193,7 +220,13 @@ mod tests {
             ),
             ("/stop@routerbot", TelegramCommand::SelectStop),
             ("/stop abc", TelegramCommand::Stop("abc".into())),
-            ("/remove abc", TelegramCommand::Remove { id: "abc".into(), delete_data: false }),
+            ("/remove", TelegramCommand::SelectRemove { delete_data: true }),
+            ("/remove --keep-data", TelegramCommand::SelectRemove { delete_data: false }),
+            ("/remove abc", TelegramCommand::Remove { id: "abc".into(), delete_data: true }),
+            (
+                "/remove abc --keep-data",
+                TelegramCommand::Remove { id: "abc".into(), delete_data: false },
+            ),
             (
                 "/remove abc --delete-data",
                 TelegramCommand::Remove { id: "abc".into(), delete_data: true },
@@ -215,7 +248,14 @@ mod tests {
 
     #[test]
     fn rejects_invalid_arguments() {
-        for input in ["/status now", "/add", "/stop a b", "/remove", "/remove a --force"] {
+        for input in [
+            "/status now",
+            "/add",
+            "/stop a b",
+            "/remove --unknown",
+            "/remove abc --keep-data --delete-data",
+            "/remove a --force",
+        ] {
             assert!(TelegramCommand::parse(input, Some("routerbot")).is_err(), "{input}");
         }
     }

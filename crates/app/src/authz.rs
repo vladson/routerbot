@@ -28,7 +28,11 @@ impl AuthzService {
     /// Returns whether the command is allowed.
     #[must_use]
     pub fn is_allowed(&self, command: &BotCommand) -> bool {
-        self.allowed_permissions.contains(&command.required_permission())
+        self.grants(command.required_permission())
+    }
+
+    pub(crate) fn grants(&self, permission: Permission) -> bool {
+        self.allowed_permissions.contains(&permission)
     }
 
     /// Authorizes a command.

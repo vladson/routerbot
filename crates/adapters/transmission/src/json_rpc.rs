@@ -7,8 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    DownloadRow, TransmissionAdapterError, TransmissionCredentials, capability_error, http_client,
-    source_filename,
+    DownloadRow, TransmissionAdapterError, TransmissionCredentials, add_arguments,
+    capability_error, http_client,
 };
 
 const SESSION: &str = "X-Transmission-Session-Id";
@@ -86,8 +86,9 @@ struct Listing {
 impl DownloadControl for JsonRpcAdapter {
     fn add(&self, source: TorrentSource) -> BoxFuture<'_, Result<DownloadId, AppError>> {
         Box::pin(async move {
-            let filename = source_filename(source)?;
-            let result = self.call("torrent_add", json!({"filename":filename})).await?;
+            let params = serde_json::to_value(add_arguments(source)?)
+                .map_err(|_| capability_error("Invalid torrent parameters"))?;
+            let result = self.call("torrent_add", params).await?;
             let torrent = result
                 .get("torrent_added")
                 .or_else(|| result.get("torrent_duplicate"))

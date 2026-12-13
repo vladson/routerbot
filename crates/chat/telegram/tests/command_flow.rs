@@ -85,3 +85,57 @@ async fn bare_stop_only_lists_and_explicit_stop_keeps_the_id() {
         CommandResponse::DownloadStopped(DownloadId::new("hash-123").unwrap())
     );
 }
+
+#[tokio::test]
+async fn help_and_status_reflect_the_configured_download_permissions() {
+    let service = CommandService::new(
+        CapabilityRegistry::new().with_downloads(MockDownloads),
+        AuthzService::allow_permissions([
+            Permission::ViewHelp,
+            Permission::ViewStatus,
+            Permission::ListDownloads,
+            Permission::StopDownload,
+            Permission::RebootDevice,
+        ]),
+    );
+    for input in ["/start", "/help", "/status"] {
+        let parsed = TelegramCommand::parse(input, None).unwrap().unwrap();
+        let result = service.execute(parsed.into_bot_command().unwrap()).await.unwrap();
+        let text = format_command_response(&result);
+        if input == "/status" {
+            assert_eq!(text, "Routerbot is running.\n\n📦 Downloads · 0");
+        } else {
+            assert!(text.contains("/downloads"));
+            assert!(text.contains("/stop [download-id]"));
+            for hidden in ["/reboot", "/rescan", "/add", "/remove"] {
+                assert!(!text.contains(hidden));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn pasted_magnets_and_add_share_the_authorized_command_path() {
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Test";
+    let direct = TelegramCommand::parse(magnet, None).unwrap().unwrap().into_bot_command().unwrap();
+    let explicit = TelegramCommand::parse(&format!("/add {magnet}"), None)
+        .unwrap()
+        .unwrap()
+        .into_bot_command()
+        .unwrap();
+    assert_eq!(direct, explicit);
+    assert!(
+        TelegramCommand::parse("magnet:?dn=missing", None)
+            .unwrap()
+            .unwrap()
+            .into_bot_command()
+            .is_err()
+    );
+    assert!(TelegramCommand::parse("https://example.org", None).unwrap().is_none());
+    let registry = CapabilityRegistry::new().with_downloads(MockDownloads);
+    let forbidden = CommandService::new(registry.clone(), AuthzService::deny_all());
+    assert!(matches!(forbidden.execute(direct).await, Err(AppError::Unauthorized { .. })));
+    let allowed =
+        CommandService::new(registry, AuthzService::allow_permissions([Permission::AddTorrent]));
+    assert!(matches!(allowed.execute(explicit).await.unwrap(), CommandResponse::TorrentAdded(_)));
+}

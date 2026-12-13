@@ -25,3 +25,11 @@ layer still authorizes every normalized command before execution. For dangerous
 commands, the Telegram adapter performs an authorization preflight, obtains a
 single-use confirmation, and relies on `CommandService` to authorize again while
 executing the confirmed command.
+
+## Help and status responses
+
+Consumers of `routerbot-app` must update matches on two `CommandResponse` variants.
+`Help` now carries an `available` list of permissions for configured commands.
+`Status` now carries `StatusReading` values for `device_uptime` and `downloads`.
+These distinguish an omitted reading from a failed read and a successful result.
+The download reading contains counts by state and requires list permission.

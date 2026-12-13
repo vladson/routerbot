@@ -1,20 +1,38 @@
 //! Command execution service.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
-use routerbot_core::{BotCommand, DownloadId, DownloadStatus, MediaRescanResult};
+use routerbot_core::{
+    BotCommand, DownloadId, DownloadState, DownloadStatus, MediaRescanResult, Permission,
+};
 
 use crate::{AppError, AuthzService, CapabilityRegistry};
+
+/// A single part of a status report. Backend errors stay out of chat responses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusReading<T> {
+    /// No reading is configured, supported or permitted.
+    Omitted,
+    /// A configured adapter could not supply its reading.
+    Unavailable,
+    /// The latest value from the adapter.
+    Available(T),
+}
 
 /// Result of executing a normalized command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandResponse {
-    /// Help was requested.
-    Help,
+    /// Commands supported by the current registry and permissions.
+    Help {
+        /// Allowed operations with a configured implementation.
+        available: Vec<Permission>,
+    },
     /// High-level status was requested.
     Status {
         /// Uptime reported by the configured device, when available.
-        device_uptime: Option<Duration>,
+        device_uptime: StatusReading<Duration>,
+        /// Counts by state, without torrent names or identifiers.
+        downloads: StatusReading<HashMap<DownloadState, usize>>,
     },
     /// Current downloads.
     Downloads(Vec<DownloadStatus>),
@@ -62,6 +80,63 @@ impl CommandService {
         self.authz.authorize(command)
     }
 
+    /// Checks permissions before a chat adapter fetches an attachment or displays a picker.
+    /// Command execution still authorizes the final command independently.
+    #[must_use]
+    pub fn permits(&self, permission: Permission) -> bool {
+        self.authz.grants(permission)
+    }
+
+    fn help(&self) -> CommandResponse {
+        let mut available = vec![Permission::ViewHelp, Permission::ViewStatus];
+        if self.registry.downloads().is_ok() {
+            available.extend([
+                Permission::ListDownloads,
+                Permission::AddTorrent,
+                Permission::StopDownload,
+            ]);
+            if self.authz.grants(Permission::ListDownloads) {
+                available.push(Permission::RemoveDownload);
+            }
+        }
+        if self.registry.media_index().is_ok() {
+            available.push(Permission::RescanMedia);
+        }
+        if self.registry.device().is_ok() {
+            available.push(Permission::RebootDevice);
+        }
+        available.retain(|permission| self.authz.grants(*permission));
+        CommandResponse::Help { available }
+    }
+
+    async fn status(&self) -> CommandResponse {
+        let device_uptime = match self.registry.optional_device() {
+            Some(device) => match device.uptime().await {
+                Ok(Some(uptime)) => StatusReading::Available(uptime),
+                Ok(None) => StatusReading::Omitted,
+                Err(_) => StatusReading::Unavailable,
+            },
+            None => StatusReading::Omitted,
+        };
+        let downloads = if self.authz.is_allowed(&BotCommand::ListDownloads)
+            && let Ok(adapter) = self.registry.downloads()
+        {
+            match adapter.list().await {
+                Ok(rows) => {
+                    let mut counts = HashMap::new();
+                    for row in rows {
+                        *counts.entry(row.state()).or_default() += 1;
+                    }
+                    StatusReading::Available(counts)
+                }
+                Err(_) => StatusReading::Unavailable,
+            }
+        } else {
+            StatusReading::Omitted
+        };
+        CommandResponse::Status { device_uptime, downloads }
+    }
+
     /// Executes a normalized command.
     ///
     /// # Errors
@@ -74,14 +149,8 @@ impl CommandService {
         self.authorize(&command)?;
 
         match command {
-            BotCommand::Help => Ok(CommandResponse::Help),
-            BotCommand::ShowStatus => {
-                let device_uptime = match self.registry.optional_device() {
-                    Some(device) => device.uptime().await?,
-                    None => None,
-                };
-                Ok(CommandResponse::Status { device_uptime })
-            }
+            BotCommand::Help => Ok(self.help()),
+            BotCommand::ShowStatus => Ok(self.status().await),
             BotCommand::ListDownloads => {
                 let downloads = self.registry.downloads()?.list().await?;
                 Ok(CommandResponse::Downloads(downloads))
@@ -162,6 +231,8 @@ mod tests {
 
     #[derive(Default)]
     struct MockDownloads {
+        list_called: Arc<AtomicBool>,
+        fail_list: bool,
         stop_called: Arc<AtomicBool>,
         remove_called: Arc<AtomicBool>,
     }
@@ -172,7 +243,16 @@ mod tests {
         }
 
         fn list(&self) -> BoxFuture<'_, Result<Vec<DownloadStatus>, AppError>> {
-            Box::pin(async { Ok(vec![sample_download_status()]) })
+            self.list_called.store(true, Ordering::SeqCst);
+            Box::pin(async {
+                if self.fail_list {
+                    return Err(AppError::CapabilityFailed {
+                        capability: Capability::Downloads,
+                        message: "Internal detail".into(),
+                    });
+                }
+                Ok(vec![sample_download_status(), sample_download_status()])
+            })
         }
 
         fn stop(&self, _id: DownloadId) -> BoxFuture<'_, Result<(), AppError>> {
@@ -303,10 +383,68 @@ mod tests {
 
         match response {
             CommandResponse::Downloads(downloads) => {
-                assert_eq!(downloads.len(), 1);
+                assert_eq!(downloads.len(), 2);
                 assert_eq!(downloads[0].name(), "Ubuntu ISO");
             }
             other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn help_and_restricted_status_do_not_query_downloads() {
+        let adapter = MockDownloads::default();
+        let called = adapter.list_called.clone();
+        let registry = CapabilityRegistry::new().with_downloads(adapter);
+        let service = CommandService::new(
+            registry.clone(),
+            AuthzService::allow_permissions([
+                Permission::ViewHelp,
+                Permission::ViewStatus,
+                Permission::StopDownload,
+                Permission::RebootDevice,
+            ]),
+        );
+        assert_eq!(
+            block_on(service.execute(BotCommand::Help)).unwrap(),
+            CommandResponse::Help {
+                available: vec![
+                    Permission::ViewHelp,
+                    Permission::ViewStatus,
+                    Permission::StopDownload
+                ],
+            }
+        );
+        assert_eq!(
+            block_on(service.execute(BotCommand::ShowStatus)).unwrap(),
+            CommandResponse::Status {
+                device_uptime: StatusReading::Omitted,
+                downloads: StatusReading::Omitted,
+            }
+        );
+        block_on(service_with_all_permissions(registry).execute(BotCommand::Help)).unwrap();
+        assert!(!called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn status_aggregates_downloads_and_keeps_uptime_on_failure() {
+        for fail_list in [false, true] {
+            let registry = CapabilityRegistry::new()
+                .with_device(MockDevice)
+                .with_downloads(MockDownloads { fail_list, ..MockDownloads::default() });
+            let service = service_with_all_permissions(registry);
+            let response = block_on(service.execute(BotCommand::ShowStatus)).unwrap();
+            let downloads = if fail_list {
+                StatusReading::Unavailable
+            } else {
+                StatusReading::Available([(DownloadState::Downloading, 2)].into())
+            };
+            assert_eq!(
+                response,
+                CommandResponse::Status {
+                    device_uptime: StatusReading::Available(Duration::from_secs(62_055)),
+                    downloads,
+                }
+            );
         }
     }
 
@@ -317,7 +455,10 @@ mod tests {
         let response = block_on(service.execute(BotCommand::ShowStatus)).unwrap();
         assert_eq!(
             response,
-            CommandResponse::Status { device_uptime: Some(Duration::from_secs(62_055)) }
+            CommandResponse::Status {
+                device_uptime: StatusReading::Available(Duration::from_secs(62_055)),
+                downloads: StatusReading::Omitted
+            }
         );
     }
 
@@ -325,7 +466,13 @@ mod tests {
     fn command_service_reports_status_without_device() {
         let service = service_with_all_permissions(CapabilityRegistry::new());
         let response = block_on(service.execute(BotCommand::ShowStatus)).unwrap();
-        assert_eq!(response, CommandResponse::Status { device_uptime: None });
+        assert_eq!(
+            response,
+            CommandResponse::Status {
+                device_uptime: StatusReading::Omitted,
+                downloads: StatusReading::Omitted
+            }
+        );
     }
 
     #[test]
