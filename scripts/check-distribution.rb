@@ -48,6 +48,17 @@ raise unless pod.fetch("initContainers").first.fetch("args").include?("--check-c
   raise unless container.fetch("volumeMounts").first["readOnly"]
 end
 
+custom_config, custom_deployment = render(chart, "--set", "config.bot.token_env=BOT_TOKEN",
+  "--set", "secretEnv.ROUTERBOT_TELEGRAM_TOKEN=null",
+  "--set", "secretEnv.BOT_TOKEN.name=custom-token,secretEnv.BOT_TOKEN.key=token")
+raise unless YAML.safe_load(custom_config["data"]["config.yaml"]).dig("bot", "token_env") == "BOT_TOKEN"
+custom_pod = custom_deployment.fetch("spec").fetch("template").fetch("spec")
+%w[initContainers containers].each do |group|
+  env = custom_pod.fetch(group).first.fetch("env")
+  raise unless env.map { |entry| entry["name"] } == ["BOT_TOKEN"]
+  raise unless env.first.dig("valueFrom", "secretKeyRef") == {"name" => "custom-token", "key" => "token"}
+end
+
 {"existingConfigMap" => ["configMap", "name"], "existingSecret" => ["secret", "secretName"]}.each do |key, path|
   resources = render(chart, "--set", "#{key}=external")
   raise unless resources.size == 1 && resources.first["kind"] == "Deployment"

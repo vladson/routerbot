@@ -53,6 +53,24 @@ and `password_env` names. Omit RPC references for unauthenticated endpoints.
 To create the settings Secret from a complete file, use
 `kubectl -n "$NAMESPACE" create secret generic bot-settings --from-file=config.yaml="$CONFIG_FILE"`.
 
+### Use a custom token variable
+
+Helm merges `secretEnv` with the chart defaults. If you change `bot.token_env`
+to `BOT_TOKEN`, set the default entry to `null` so Kubernetes won't also require
+the unused `routerbot-token` Secret.
+
+```yaml
+config:
+  bot:
+    token_env: BOT_TOKEN
+secretEnv:
+  ROUTERBOT_TELEGRAM_TOKEN: null
+  BOT_TOKEN: {name: custom-token, key: token}
+```
+
+For an existing ConfigMap or Secret, set `bot.token_env` in its `config.yaml`
+and apply only the `secretEnv` changes to your Helm values.
+
 ## Install and verify
 
 Stop any local instance using this token before starting the release. Ensure

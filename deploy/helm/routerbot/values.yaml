@@ -21,6 +21,7 @@ config:
     allow_chats: []
 
 # Environment variable names mapped to existing Secret keys in this namespace.
+# When changing bot.token_env, set ROUTERBOT_TELEGRAM_TOKEN to null here.
 secretEnv:
   ROUTERBOT_TELEGRAM_TOKEN:
     name: routerbot-token
