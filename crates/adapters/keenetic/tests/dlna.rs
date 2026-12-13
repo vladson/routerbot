@@ -15,12 +15,14 @@ fn fixture(name: &str) -> KeeneticLocalAdapter {
 async fn requests_only_the_native_incremental_scan() {
     let adapter = fixture("ndmc");
     assert!(!adapter.restarts_server());
-    assert!(adapter.rescan().await.unwrap().triggered);
+    let result = adapter.rescan().await.unwrap();
+    assert!(result.triggered);
+    assert!(result.message.unwrap().contains("command exited successfully"));
 }
 
 #[tokio::test]
 async fn redacts_cli_failure_details() {
-    for name in ["ndmc-failure", "ndmc-error"] {
+    for name in ["ndmc-failure", "ndmc-error", "ndmc-stderr"] {
         let error = fixture(name).rescan().await.unwrap_err();
         assert!(matches!(
             error,

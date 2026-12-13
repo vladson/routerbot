@@ -1,0 +1,2 @@
+#!/bin/sh
+echo 'Error[1]: rejected' >&2
