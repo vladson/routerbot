@@ -845,8 +845,8 @@ bot:
 
         let config = RouterbotConfig::from_str(input).expect("config should be valid");
 
-        assert!(config.auth().allow_chats().is_empty());
-        assert!(config.auth().allow_users().is_empty());
+        assert_eq!(config.auth().allow_chats(), []);
+        assert_eq!(config.auth().allow_users(), []);
         assert_eq!(config.capabilities().downloads(), None);
     }
 

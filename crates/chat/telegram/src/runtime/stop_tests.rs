@@ -116,7 +116,7 @@ async fn missing_inactive_and_unauthorized_selections_never_stop_anything() {
             Err(AppError::Unauthorized { .. })
         ));
     }
-    assert!(mock.stopped.lock().unwrap().is_empty());
+    assert_eq!(mock.stopped.lock().unwrap().as_slice(), []);
 }
 
 #[test]
