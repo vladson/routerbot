@@ -1,5 +1,5 @@
 //! Telegram download browser and active download picker.
-use std::fmt::Write as _;
+use std::{collections::HashMap, fmt::Write as _};
 
 use routerbot_core::{DownloadState, DownloadStatus};
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
@@ -61,6 +61,10 @@ pub(super) fn is_active(state: DownloadState) -> bool {
     matches!(state, DownloadState::Downloading | DownloadState::Seeding)
 }
 
+fn display_name(download: &DownloadStatus) -> String {
+    truncate_utf16(download.name().split_whitespace().collect::<Vec<_>>().join(" "), 180)
+}
+
 impl View {
     pub fn stop_picker(user: u64, page: usize) -> Self {
         Self { filter: Filter::Stop(user), page }
@@ -118,6 +122,11 @@ impl View {
             Filter::Stop(_) => String::from("Choose a download to stop\n"),
             _ => format!("📦 Downloads · {}\n", downloads.len()),
         };
+        // Count across pages and filters so a torrent keeps its tag when switching views.
+        let mut name_counts = HashMap::new();
+        for download in downloads {
+            *name_counts.entry(display_name(download)).or_insert(0_usize) += 1;
+        }
         let mut choices = Vec::new();
         let mut rows = Vec::new();
         let mut counts = Vec::new();
@@ -154,16 +163,9 @@ impl View {
                         .push(InlineKeyboardButton::callback(format!("Stop {}", index + 1), data));
                 }
             }
-            // Bound each name separately so even five long names leave space for every status.
-            let name = truncate_utf16(
-                download.name().split_whitespace().collect::<Vec<_>>().join(" "),
-                180,
-            );
+            let name = display_name(download);
             write!(text, "\n\n{}. {name}", index + 1).unwrap();
-            if downloads
-                .iter()
-                .any(|other| other.name() == download.name() && other.id() != download.id())
-            {
+            if name_counts[&name] > 1 {
                 let short: String = download.id().as_str().chars().take(8).collect();
                 write!(text, " · #{short}").unwrap();
             }
@@ -291,6 +293,25 @@ mod tests {
         let none = refresh.render(&[]);
         assert_eq!(none.text, "No downloads.");
         assert_eq!(click(&none, "Refresh").filter, Filter::Active);
+    }
+
+    #[test]
+    fn display_collisions_get_tags_in_the_browser_and_stop_picker() {
+        let prefix = "😀".repeat(100);
+        let downloads = [
+            row(1, &format!("{prefix} A"), DownloadState::Downloading),
+            row(2, &format!("{prefix} B"), DownloadState::Downloading),
+            row(3, "Same   title", DownloadState::Seeding),
+            row(4, "Same\ntitle", DownloadState::Seeding),
+            row(5, "Unique", DownloadState::Seeding),
+        ];
+        for view in [View::default(), View::stop_picker(42, 0)] {
+            let text = view.render(&downloads).text;
+            for n in 1..=4 {
+                assert!(text.contains(&format!("#{n:08x}")));
+            }
+            assert!(!text.contains("#00000005"));
+        }
     }
 
     #[test]

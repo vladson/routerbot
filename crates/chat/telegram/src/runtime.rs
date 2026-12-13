@@ -247,6 +247,21 @@ fn has_button(keyboard: &InlineKeyboardMarkup, data: &str) -> bool {
         .any(|b| matches!(&b.kind, InlineKeyboardButtonKind::CallbackData(value) if value == data))
 }
 
+fn checked_callback(
+    policy: &TelegramAccessPolicy,
+    chat: i64,
+    user: u64,
+    data: &str,
+    keyboard: Option<&InlineKeyboardMarkup>,
+) -> Result<Callback, &'static str> {
+    let callback = parse_callback(policy, chat, user, data)?;
+    // A client can send callback data that was never offered on this message.
+    if !keyboard.is_some_and(|kb| has_button(kb, data)) {
+        return Err("This button is no longer available.");
+    }
+    Ok(callback)
+}
+
 async fn handle_callback(
     bot: Bot,
     query: CallbackQuery,
@@ -260,19 +275,12 @@ async fn handle_callback(
     let message_id = message.id();
     let user_id = query.from.id.0;
     let data = query.data.as_deref().unwrap_or_default();
-    let callback = match parse_callback(&state.access_policy, chat_id.0, user_id, data) {
+    let keyboard = message.regular_message().and_then(Message::reply_markup);
+    let callback = match checked_callback(&state.access_policy, chat_id.0, user_id, data, keyboard)
+    {
         Ok(callback) => callback,
         Err(reason) => return answer_callback(&bot, query, reason, true).await,
     };
-    // Clients can supply arbitrary data. Reject selections and navigation from other keyboards.
-    if !matches!(callback, Callback::Confirmation(_))
-        && !message
-            .regular_message()
-            .and_then(Message::reply_markup)
-            .is_some_and(|kb| has_button(kb, data))
-    {
-        return answer_callback(&bot, query, "This button is no longer available.", true).await;
-    }
     let confirm = match callback {
         Callback::Stop(id) => {
             bot.answer_callback_query(query.id).await?;
@@ -420,6 +428,24 @@ mod tests {
             parse_callback(&policy, 1, 42, CONFIRM_CALLBACK),
             Ok(Callback::Confirmation(true))
         );
+    }
+
+    #[test]
+    fn confirmation_callbacks_require_the_original_keyboard() {
+        let policy = TelegramAccessPolicy::new([1], []);
+        let picker = View::stop_picker(42, 0).render(&[]);
+        let confirmation = InlineKeyboardMarkup::new([[
+            InlineKeyboardButton::callback("Confirm", CONFIRM_CALLBACK),
+            InlineKeyboardButton::callback("Cancel", CANCEL_CALLBACK),
+        ]]);
+        for (data, confirm) in [(CONFIRM_CALLBACK, true), (CANCEL_CALLBACK, false)] {
+            assert!(checked_callback(&policy, 1, 7, data, Some(&picker.keyboard)).is_err());
+            assert!(checked_callback(&policy, 1, 7, data, None).is_err());
+            assert_eq!(
+                checked_callback(&policy, 1, 42, data, Some(&confirmation)),
+                Ok(Callback::Confirmation(confirm))
+            );
+        }
     }
 
     #[test]

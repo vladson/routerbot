@@ -95,7 +95,8 @@ inline buttons. `/downloads` shows five items per page and counts across the ful
 **Active** includes downloading and seeding even at zero speed. **Completed**
 shows finished, non-seeding items. **All** also includes queued, paused, stopped
 and failed downloads. Use **Prev**, **Next** or **Refresh** to update the same
-message. Identical names have a short hash suffix for identification.
+message. Names that look identical after whitespace cleanup or truncation have a short
+hash suffix for identification.
 
 Use `/stop` to list active downloads. Only the requester can use the picker.
 Tap **Stop 1** to immediately stop the first displayed torrent without deleting
