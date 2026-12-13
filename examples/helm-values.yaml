@@ -1,0 +1,25 @@
+# Synthetic example. Set allow_users privately before enabling access.
+config:
+  auth:
+    allow_users: []
+    allow_chats: []
+  adapters:
+    downloads:
+      kind: transmission.rpc
+      protocol: json_rpc
+      endpoint: http://transmission.example.invalid:9091/transmission/rpc
+      username_env: RPC_USERNAME
+      password_env: RPC_PASSWORD
+  capabilities:
+    downloads: downloads
+
+secretEnv:
+  ROUTERBOT_TELEGRAM_TOKEN:
+    name: routerbot-token
+    key: token
+  RPC_USERNAME:
+    name: rpc-credentials
+    key: username
+  RPC_PASSWORD:
+    name: rpc-credentials
+    key: password

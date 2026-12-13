@@ -1,0 +1,35 @@
+image:
+  repository: ghcr.io/vladson/routerbot
+  # Defaults to the chart appVersion. A digest takes precedence.
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Use one existing object containing config.yaml to skip ConfigMap generation.
+existingConfigMap: ""
+existingSecret: ""
+
+# Routerbot configuration. Only non-sensitive settings belong here.
+config:
+  bot:
+    kind: telegram
+    mode: long_polling
+    token_env: ROUTERBOT_TELEGRAM_TOKEN
+  auth:
+    allow_users: []
+    allow_chats: []
+
+# Environment variable names mapped to existing Secret keys in this namespace.
+# When changing bot.token_env, set ROUTERBOT_TELEGRAM_TOKEN to null here.
+secretEnv:
+  ROUTERBOT_TELEGRAM_TOKEN:
+    name: routerbot-token
+    key: token
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
