@@ -77,3 +77,29 @@ Check `ndmc` independently with:
 
 Uninstalling Routerbot removes package-owned files. Back up `config.yaml` and remove
 `routerbot.env` manually if its secrets are no longer needed.
+
+## Native DLNA refresh
+
+The OPKG build includes `dlna-keenetic`. Enable the built-in Keenetic media
+server first. Merge the following adapter and binding into your private config:
+
+```yaml
+adapters:
+  library:
+    kind: keenetic.dlna
+    ndmc_path: /bin/ndmc
+capabilities:
+  media_index: library
+```
+
+The path defaults to `/bin/ndmc`. This binding does not grant reboot access.
+After confirmation, `/rescan` invokes only `ndmc -c "dlna rescan"`. The
+[CLI reference, section 3.20.7](https://docs.help.keenetic.com/cli/4.0/en/cli_manual_kn-1011.pdf#page=116)
+distinguishes this request from a full database rebuild. The bot never requests
+a full rebuild. A successful command does not establish that indexing finished.
+Verify new media in a DLNA client on the target firmware.
+
+For custom builds, select `dlna-keenetic` for media indexing and `keenetic`
+for uptime and reboot. Use `--no-default-features` to omit device control.
+In Rust, the `AdapterConfig::KeeneticDlna` variant now includes `ndmc_path`.
+Existing YAML without the path remains valid.

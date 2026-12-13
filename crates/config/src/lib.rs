@@ -315,7 +315,11 @@ pub enum AdapterConfig {
     },
     /// DLNA service running locally on the Keenetic router.
     #[serde(rename = "keenetic.dlna")]
-    KeeneticDlna,
+    KeeneticDlna {
+        /// Absolute path to the built-in router CLI.
+        #[serde(default = "default_ndmc_path")]
+        ndmc_path: PathBuf,
+    },
     /// Router-local Keenetic CLI.
     #[serde(rename = "keenetic.local")]
     KeeneticLocal {
@@ -445,8 +449,7 @@ impl AdapterConfig {
                 }
                 Ok(())
             }
-            Self::KeeneticDlna => Ok(()),
-            Self::KeeneticLocal { ndmc_path } => {
+            Self::KeeneticDlna { ndmc_path } | Self::KeeneticLocal { ndmc_path } => {
                 if !ndmc_path.is_absolute() {
                     return Err(ConfigError::validation(format!(
                         "adapters.{name}.ndmc_path must be absolute"
@@ -510,7 +513,10 @@ impl CapabilityBindings {
             matches!(adapter, AdapterConfig::KeeneticLocal { .. })
         })?;
         validate_binding(adapters, "capabilities.media_index", self.media_index(), |adapter| {
-            matches!(adapter, AdapterConfig::KeeneticDlna | AdapterConfig::KubernetesDlna { .. })
+            matches!(
+                adapter,
+                AdapterConfig::KeeneticDlna { .. } | AdapterConfig::KubernetesDlna { .. }
+            )
         })?;
         validate_binding(adapters, "capabilities.workload", self.workload(), |adapter| {
             matches!(adapter, AdapterConfig::Kubernetes { .. })

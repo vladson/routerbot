@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+[ "$#" = 2 ]
+[ "$1" = "-c" ]
+case "$2" in
+    'show system') printf 'hostname: test\nuptime: 42\n' ;;
+    'dlna rescan') exit 0 ;;
+    *) exit 1 ;;
+esac
