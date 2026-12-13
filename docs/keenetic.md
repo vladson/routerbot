@@ -8,9 +8,12 @@ default cryptography provider does not support MIPS.
 
 ## Build
 
-Install Docker and Cross 0.2.5 on the build host:
+Install Docker and Cross 0.2.5 on the build host. The MIPS target requires
+building the Rust standard library from source. Only the cross-build uses
+a pinned nightly toolchain:
 
 ```bash
+rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
 cargo install cross --version 0.2.5 --locked
 ./scripts/cross-build-keenetic.sh
 ```
@@ -18,6 +21,14 @@ cargo install cross --version 0.2.5 --locked
 The script builds the default Keenetic runtime, verifies that the ELF is static
 little-endian MIPS and that the dependency graph does not contain `ring`, then writes
 `dist/routerbot_<version>_mipsel-3.4_kn.ipk`.
+
+## CI artifacts
+
+Open the **ci** workflow for a pull request or main commit and download
+**routerbot-keenetic-mipsel** from its artifacts. Extract the archive to obtain
+the Entware package. The job checks the static MIPS executable and runs
+`--version` under emulation. Installation, router permissions and native
+DLNA behavior still require testing on physical hardware.
 
 ## Install
 

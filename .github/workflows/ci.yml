@@ -34,7 +34,48 @@ jobs:
         run: cargo test --workspace --all-targets
 
       - name: Check all features
-        run: cargo check --workspace --all-features
+        run: cargo test --workspace --all-features
+
+  feature-bindings:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        features:
+          - telegram,transmission
+          - telegram,dlna-keenetic
+          - telegram,transmission,dlna-k8s
+          - telegram,transmission,keenetic,dlna-keenetic,json-state
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.features }}
+      - name: Check offline configuration with selected adapters
+        run: cargo test --locked -p routerbot --no-default-features --features "${{ matrix.features }}" --test check_config
+
+  keenetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the MIPS build toolchain
+        run: rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
+      - name: Install Cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross@0.2.5
+      - name: Cross-compile and smoke-test OPKG
+        run: ./scripts/cross-build-keenetic.sh
+      - name: Upload Entware package
+        uses: actions/upload-artifact@v4
+        with:
+          name: routerbot-keenetic-mipsel
+          path: dist/routerbot_*_mipsel-3.4_kn.ipk
+          if-no-files-found: error
 
   deny:
     runs-on: ubuntu-latest
