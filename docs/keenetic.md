@@ -114,3 +114,24 @@ For custom builds, select `dlna-keenetic` for media indexing and `keenetic`
 for uptime and reboot. Use `--no-default-features` to omit device control.
 In Rust, the `AdapterConfig::KeeneticDlna` variant now includes `ndmc_path`.
 Existing YAML without the path remains valid.
+
+### Opt-in firmware validation
+
+Run this check on a test router with a disposable media library. Record the
+router model and firmware version privately. The fixture tests verify command
+arguments, exit status and known error markers. They cannot verify firmware
+behavior.
+
+1. Confirm an existing item is visible. Add a supported test file and verify
+   it is still absent from the DLNA client before requesting a scan.
+2. Send `/rescan` and confirm once. Check the router logs for a scan request
+   and verify the existing item remains available while the new file appears.
+   If automatic scanning intervenes or the logs do not identify the scan mode,
+   record the incremental behavior as unverified.
+3. On the test router, compare a known rejected request with a successful one.
+   Under the service account, inspect the exit code and both output streams for
+   `/bin/ndmc -c "dlna rescan"`. A nonzero exit or an `error[` marker in either
+   stream must produce a failure. Redact any device details before sharing.
+4. Treat a successful exit as command-level evidence only. Record any firmware
+   that silently rejects requests and add a sanitized regression fixture before
+   claiming support for it.

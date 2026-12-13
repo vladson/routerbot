@@ -46,6 +46,13 @@ impl KeeneticLocalAdapter {
             .await
             .map_err(|_| capability_error("ndmc command timed out"))?
             .map_err(|error| capability_error(format!("failed to wait for ndmc: {error}")))?;
+        if command == "dlna rescan"
+            && [&output.stdout, &output.stderr]
+                .iter()
+                .any(|stream| stream.windows(6).any(|part| part.eq_ignore_ascii_case(b"error[")))
+        {
+            return Err(capability_error("ndmc reported a DLNA error"));
+        }
         if !output.status.success() {
             let diagnostic = diagnostic(&output.stderr, &output.stdout);
             let suffix =
@@ -72,11 +79,10 @@ impl MediaIndexControl for KeeneticLocalAdapter {
                 capability: Capability::MediaIndex,
                 message: "Router DLNA request failed. Check ndmc and the DLNA service.".to_owned(),
             };
-            let output = self.execute("dlna rescan").await.map_err(|_| failure())?;
-            if output.to_ascii_lowercase().contains("error[") {
-                return Err(failure());
-            }
-            Ok(MediaRescanResult::triggered("The router accepted the DLNA rescan request."))
+            self.execute("dlna rescan").await.map_err(|_| failure())?;
+            Ok(MediaRescanResult::triggered(
+                "The router command exited successfully. Check the library in your DLNA client.",
+            ))
         })
     }
 }
