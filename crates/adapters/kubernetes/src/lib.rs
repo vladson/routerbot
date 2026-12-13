@@ -162,14 +162,18 @@ impl WorkloadControl for KubernetesAdapter {
             let (_, object) = timeout(TIMEOUT, self.read(&target))
                 .await
                 .map_err(|_| rejected("Workload status timed out."))??;
+            let desired_replicas = count(&object.data["spec"]["replicas"]);
+            let ready_replicas = count(&object.data["status"]["readyReplicas"]);
+            let available_replicas = count(&object.data["status"]["availableReplicas"]);
+            // Serving capacity is independent of the controller's update strategy.
+            let available = object.metadata.deletion_timestamp.is_none()
+                && desired_replicas.is_some_and(|desired| {
+                    desired > 0
+                        && ready_replicas.is_some_and(|n| n >= desired)
+                        && available_replicas.is_some_and(|n| n >= desired)
+                });
             let message = blocked(target.kind(), &object).map(str::to_owned);
-            Ok(WorkloadStatus {
-                target,
-                desired_replicas: count(&object.data["spec"]["replicas"]),
-                ready_replicas: count(&object.data["status"]["readyReplicas"]),
-                available: message.is_none(),
-                message,
-            })
+            Ok(WorkloadStatus { target, desired_replicas, ready_replicas, available, message })
         })
     }
 }
