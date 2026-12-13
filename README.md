@@ -17,6 +17,12 @@ action confirmation, response formatting, and a reusable long-polling dispatcher
 The default binary wires Telegram long polling to configured Transmission and
 Keenetic capabilities.
 
+## Kubernetes
+
+The [Helm chart](deploy/helm/routerbot) runs Telegram long polling with optional
+Transmission support on Linux amd64 and arm64. See the [installation guide](docs/kubernetes.md)
+for private configuration, upgrades and rollback.
+
 ## Workspace
 
 - `crates/core`: domain types and domain errors.

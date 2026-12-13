@@ -1,0 +1,57 @@
+{{- if and .Values.existingConfigMap .Values.existingSecret }}
+{{- fail "choose only one of existingConfigMap and existingSecret" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "routerbot.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "routerbot.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "routerbot.labels" . | nindent 8 }}
+      {{- if not (or .Values.existingConfigMap .Values.existingSecret) }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: check-config
+          args: ["--config", "/etc/routerbot/config.yaml", "--check-config"]
+          {{- include "routerbot.container" . | nindent 10 }}
+      containers:
+        - name: routerbot
+          args: ["--config", "/etc/routerbot/config.yaml"]
+          {{- include "routerbot.container" . | nindent 10 }}
+      volumes:
+        - name: config
+          {{- if .Values.existingSecret }}
+          secret:
+            secretName: {{ .Values.existingSecret | quote }}
+          {{- else }}
+          configMap:
+            name: {{ .Values.existingConfigMap | default .Release.Name | quote }}
+          {{- end }}
+            items:
+              - key: config.yaml
+                path: config.yaml

@@ -1,0 +1,8 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/**/Cargo.toml
+!crates/**/src/**/*.rs
+!vendor/transmission-rpc/Cargo.toml
+!vendor/transmission-rpc/src/**/*.rs
+!vendor/transmission-rpc/LICENSE-MIT
