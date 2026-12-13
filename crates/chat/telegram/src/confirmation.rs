@@ -153,3 +153,27 @@ mod tests {
         assert_eq!(store.pending.len(), MAX_PENDING_CONFIRMATIONS);
     }
 }
+
+#[cfg(test)]
+mod rescan_tests {
+    use super::*;
+    use crate::format::format_confirmation;
+
+    #[test]
+    fn rescan_requires_the_requester_and_warns_about_restarts() {
+        let command = BotCommand::RescanMedia;
+        assert!(format_confirmation(&command, true).contains("interrupt playback"));
+        assert!(format_confirmation(&command, false).contains("router"));
+        let key = ConfirmationKey { chat_id: 1, message_id: 2 };
+        let mut store = ConfirmationStore::default();
+        let now = Instant::now();
+        store.insert(key, 7, command.clone(), now);
+        assert_eq!(store.resolve(key, 8, true, now), ConfirmationResolution::Forbidden);
+        assert_eq!(store.resolve(key, 7, false, now), ConfirmationResolution::Canceled);
+        store.insert(key, 7, command, now);
+        assert_eq!(
+            store.resolve(key, 7, true, now + CONFIRMATION_TTL),
+            ConfirmationResolution::Expired
+        );
+    }
+}

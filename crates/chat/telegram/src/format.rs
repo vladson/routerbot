@@ -79,7 +79,7 @@ pub fn format_command_response(response: &CommandResponse) -> String {
         }
         CommandResponse::MediaRescan(result) => {
             let status =
-                if result.triggered { "Media rescan started." } else { "Media rescan skipped." };
+                if result.triggered { "Media refresh requested." } else { "Media rescan skipped." };
             result
                 .message
                 .as_ref()
@@ -113,11 +113,16 @@ pub(crate) fn format_app_error(error: &AppError) -> &'static str {
     }
 }
 
-pub(crate) fn format_confirmation(command: &BotCommand) -> String {
+pub(crate) fn format_confirmation(command: &BotCommand, restarts_server: bool) -> String {
     match command {
         BotCommand::RemoveDownload { id, delete_data: true } => {
             format!("Delete download {} and all local data? This cannot be undone.", id.as_str())
         }
+        BotCommand::RescanMedia if restarts_server => {
+            "Restart the media server to refresh its library? This may interrupt playback."
+                .to_owned()
+        }
+        BotCommand::RescanMedia => "Request a media library rescan on the router?".to_owned(),
         BotCommand::RebootDevice => {
             "Reboot the configured device? Routerbot may be unavailable temporarily.".to_owned()
         }

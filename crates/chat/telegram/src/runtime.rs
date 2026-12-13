@@ -187,7 +187,7 @@ async fn ask_confirmation(
         }
     } else {
         (
-            format_confirmation(&command),
+            format_confirmation(&command, state.command_service.rescan_restarts_server()),
             InlineKeyboardMarkup::new([[
                 InlineKeyboardButton::callback("Confirm", CONFIRM_CALLBACK),
                 InlineKeyboardButton::callback("Cancel", CANCEL_CALLBACK),

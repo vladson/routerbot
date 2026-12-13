@@ -231,6 +231,14 @@ impl AdapterConfigs {
                 return Err(ConfigError::validation("adapter names must not be empty"));
             }
             adapter.validate(name)?;
+            if let AdapterConfig::KubernetesDlna { kubernetes_adapter, .. } = adapter {
+                validate_binding(
+                    self,
+                    &format!("adapters.{name}.kubernetes_adapter"),
+                    Some(kubernetes_adapter),
+                    |a| matches!(a, AdapterConfig::Kubernetes { .. }),
+                )?;
+            }
         }
         Ok(())
     }
@@ -255,6 +263,15 @@ pub enum KubernetesAuth {
     InCluster,
     /// Explicit kubeconfig file.
     Kubeconfig,
+}
+
+/// Supported apps/v1 workload kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum RolloutKind {
+    /// Deployment target.
+    Deployment,
+    /// Stateful target with automatic rolling updates.
+    StatefulSet,
 }
 
 /// Configuration for a concrete adapter instance.
@@ -283,6 +300,18 @@ pub enum AdapterConfig {
         /// Optional environment variable containing the RPC password.
         #[serde(default)]
         password_env: Option<String>,
+    },
+    /// DLNA server that rescans its media library at startup.
+    #[serde(rename = "dlna.kubernetes")]
+    KubernetesDlna {
+        /// Named Kubernetes client.
+        kubernetes_adapter: String,
+        /// Explicit target namespace.
+        namespace: String,
+        /// Controller to restart.
+        workload_kind: RolloutKind,
+        /// Single controller name.
+        workload_name: String,
     },
     /// DLNA service running locally on the Keenetic router.
     #[serde(rename = "keenetic.dlna")]
@@ -365,6 +394,13 @@ impl fmt::Debug for SecretValue {
     }
 }
 
+fn valid_label(label: &str) -> bool {
+    (1..=63).contains(&label.len())
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
 impl AdapterConfig {
     fn validate(&self, name: &str) -> Result<(), ConfigError> {
         match self {
@@ -397,6 +433,17 @@ impl AdapterConfig {
                         "adapters.{name} requires an absolute kubeconfig_path only for kubeconfig authentication"
                     ))),
                 }
+            }
+            Self::KubernetesDlna { namespace, workload_name, .. } => {
+                if !valid_label(namespace)
+                    || workload_name.len() > 253
+                    || !workload_name.split('.').all(valid_label)
+                {
+                    return Err(ConfigError::validation(format!(
+                        "adapters.{name} requires a valid namespace and workload name"
+                    )));
+                }
+                Ok(())
             }
             Self::KeeneticDlna => Ok(()),
             Self::KeeneticLocal { ndmc_path } => {
@@ -463,7 +510,7 @@ impl CapabilityBindings {
             matches!(adapter, AdapterConfig::KeeneticLocal { .. })
         })?;
         validate_binding(adapters, "capabilities.media_index", self.media_index(), |adapter| {
-            matches!(adapter, AdapterConfig::KeeneticDlna)
+            matches!(adapter, AdapterConfig::KeeneticDlna | AdapterConfig::KubernetesDlna { .. })
         })?;
         validate_binding(adapters, "capabilities.workload", self.workload(), |adapter| {
             matches!(adapter, AdapterConfig::Kubernetes { .. })

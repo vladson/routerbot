@@ -3,7 +3,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY vendor/ vendor/
-RUN cargo build --locked --release --package routerbot --no-default-features --features telegram,transmission
+RUN cargo build --locked --release --package routerbot --no-default-features --features telegram,transmission,dlna-k8s
 
 FROM debian:bookworm-slim
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/

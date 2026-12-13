@@ -2,7 +2,7 @@
 
 The chart runs one long-polling Telegram bot per release. It needs outbound
 access to Telegram, DNS and any configured Transmission endpoint. It creates
-no Service, Ingress, persistent storage or Kubernetes API credentials. The
+no Service, Ingress or persistent storage. API access is off by default. The
 image includes Telegram and Transmission. Router-local commands are unavailable.
 
 ## Prepare configuration
@@ -142,15 +142,6 @@ stays with the operator.
 
 ## Controlling other workloads
 
-Some Routerbot capabilities may be backed by Kubernetes workloads.
-
-The first Kubernetes-backed DLNA implementation should use a rollout restart by
-patching a Deployment annotation. This is safer and simpler than executing commands
-inside pods.
-
-Kubernetes credentials should be least-privilege and scoped to the required namespace
-and workload operations.
-
 The `kubernetes` Cargo feature enables the workload adapter. Bind
 `capabilities.workload` to an adapter of kind `kubernetes`. Choose
 `authentication: in_cluster` for projected credentials or `authentication: kubeconfig`
@@ -163,3 +154,27 @@ Grant only `get` and `patch` on the named apps/v1 workload in its namespace.
 Kubernetes RBAC cannot limit patch access to one annotation. Treat access to
 this workload as privileged. The client checks readiness and rollout strategy
 then uses the observed resource version to reject concurrent changes.
+
+## DLNA media refresh
+
+The published image includes the `dlna-k8s` feature. Enable it by binding
+`capabilities.media_index` to a `dlna.kubernetes` adapter as shown in
+[the synthetic example](../examples/helm-dlna.yaml). Combine that file with your
+private values, replacing the namespace, name and kind. Both `Deployment` and
+`StatefulSet` are supported. No separate workload binding is required.
+
+- `workloadAccess.mode: disabled` is the default. No Kubernetes credentials are mounted.
+- `managed` creates a dedicated ServiceAccount, Role and RoleBinding in the
+  release namespace. With generated config the target comes from the media
+  binding. With an existing config object set `workloadAccess.workloadKind`
+  and `workloadAccess.workloadName` to the same target as in the private file.
+- `external` uses `workloadAccess.serviceAccountName` in the release namespace.
+  For cross-namespace access the operator creates the Role and RoleBinding
+  in the target namespace and binds that ServiceAccount.
+
+Both enabled modes mount projected credentials only in the main container.
+Check that the media server actually scans at startup. After requester confirmation,
+`/rescan` changes the `routerbot.dev/restarted-at` pod template annotation.
+This can interrupt playback. A successful reply means the API accepted the
+restart. It does not verify indexing. Paused, unavailable, updating, scaled-down,
+partitioned and OnDelete targets are skipped. No pods are deleted directly.

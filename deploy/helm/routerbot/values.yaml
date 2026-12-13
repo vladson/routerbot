@@ -33,3 +33,13 @@ resources:
     memory: 32Mi
   limits:
     memory: 128Mi
+
+# disabled, managed (same namespace only), or external (operator manages RBAC).
+workloadAccess:
+  mode: disabled
+  # Required for external mode.
+  serviceAccountName: ""
+  # For managed mode with an existing config object, specify its target here.
+  # For generated configuration the target comes from the media_index binding.
+  workloadKind: ""
+  workloadName: ""
