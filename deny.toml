@@ -1,10 +1,5 @@
 [advisories]
 db-urls = ["https://github.com/RustSec/advisory-db"]
-ignore = [
-    # Transitive build-time dependency of teloxide 0.17 through aquamarine.
-    # No safe upgrade is available for RUSTSEC-2026-0173.
-    "RUSTSEC-2026-0173",
-]
 
 [licenses]
 allow = [

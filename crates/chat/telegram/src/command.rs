@@ -9,7 +9,7 @@ const HELP_USAGE: &str = "Usage: /help";
 const STATUS_USAGE: &str = "Usage: /status";
 const DOWNLOADS_USAGE: &str = "Usage: /downloads";
 const ADD_USAGE: &str = "Usage: /add <magnet-or-http(s)-url>";
-const STOP_USAGE: &str = "Usage: /stop <download-id>";
+const STOP_USAGE: &str = "Usage: /stop [download-id]";
 const REMOVE_USAGE: &str = "Usage: /remove <download-id> [--delete-data]";
 const RESCAN_USAGE: &str = "Usage: /rescan";
 const REBOOT_USAGE: &str = "Usage: /reboot";
@@ -25,6 +25,8 @@ pub enum TelegramCommand {
     Downloads,
     /// Add a torrent from a magnet or URL.
     Add(String),
+    /// List active downloads for interactive stop selection.
+    SelectStop,
     /// Stop a download.
     Stop(String),
     /// Remove a download.
@@ -73,6 +75,7 @@ impl TelegramCommand {
             "status" => no_arguments(arguments, Self::Status, STATUS_USAGE),
             "downloads" => no_arguments(arguments, Self::Downloads, DOWNLOADS_USAGE),
             "add" => one_argument(arguments, ADD_USAGE).map(|value| Some(Self::Add(value))),
+            "stop" if arguments.is_empty() => Ok(Some(Self::SelectStop)),
             "stop" => one_argument(arguments, STOP_USAGE).map(|value| Some(Self::Stop(value))),
             "remove" => parse_remove(arguments).map(Some),
             "rescan" => no_arguments(arguments, Self::Rescan, RESCAN_USAGE),
@@ -93,7 +96,7 @@ impl TelegramCommand {
         match self {
             Self::Help => Ok(BotCommand::Help),
             Self::Status => Ok(BotCommand::ShowStatus),
-            Self::Downloads => Ok(BotCommand::ListDownloads),
+            Self::Downloads | Self::SelectStop => Ok(BotCommand::ListDownloads),
             Self::Add(value) => Ok(BotCommand::AddTorrent { source: parse_source(value)? }),
             Self::Stop(id) => Ok(BotCommand::StopDownload { id: parse_download_id(id)? }),
             Self::Remove { id, delete_data } => {
@@ -188,6 +191,7 @@ mod tests {
                 "/add magnet:?xt=urn:btih:test",
                 TelegramCommand::Add("magnet:?xt=urn:btih:test".into()),
             ),
+            ("/stop@routerbot", TelegramCommand::SelectStop),
             ("/stop abc", TelegramCommand::Stop("abc".into())),
             ("/remove abc", TelegramCommand::Remove { id: "abc".into(), delete_data: false }),
             (

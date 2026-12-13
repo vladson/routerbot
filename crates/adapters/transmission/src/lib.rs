@@ -1,7 +1,7 @@
-//! Transmission RPC 16 adapter for Routerbot.
-//!
-//! The first Keenetic milestone targets Transmission 3.00 and its legacy RPC
-//! protocol. Protocol-specific types remain contained in this crate.
+//! Transmission legacy and JSON-RPC adapters for Routerbot.
+
+mod json_rpc;
+pub use json_rpc::JsonRpcAdapter;
 
 use std::{fmt::Display, time::Duration};
 
@@ -79,38 +79,38 @@ impl TransmissionRpcAdapter {
         endpoint: &str,
         credentials: Option<TransmissionCredentials>,
     ) -> Result<Self, TransmissionAdapterError> {
-        let endpoint = Url::parse(endpoint).map_err(|error| {
-            TransmissionAdapterError::InvalidEndpoint { message: error.to_string() }
-        })?;
-        let mut headers = HeaderMap::new();
-        if let Some(credentials) = credentials {
-            if credentials.username.contains(':') {
-                return Err(TransmissionAdapterError::InvalidUsername);
-            }
-            let encoded =
-                STANDARD.encode(format!("{}:{}", credentials.username, credentials.password));
-            let mut authorization = HeaderValue::from_str(&format!("Basic {encoded}"))?;
-            authorization.set_sensitive(true);
-            headers.insert(AUTHORIZATION, authorization);
-        }
-        let http_client =
-            Client::builder().default_headers(headers).timeout(REQUEST_TIMEOUT).build()?;
-
+        let (endpoint, http_client) = http_client(endpoint, credentials)?;
         Ok(Self { client: SharableTransClient::new_with_client(endpoint, http_client) })
     }
+}
+
+fn http_client(
+    endpoint: &str,
+    credentials: Option<TransmissionCredentials>,
+) -> Result<(Url, Client), TransmissionAdapterError> {
+    let endpoint = Url::parse(endpoint).map_err(|error| {
+        TransmissionAdapterError::InvalidEndpoint { message: error.to_string() }
+    })?;
+    let mut headers = HeaderMap::new();
+    if let Some(credentials) = credentials {
+        if credentials.username.contains(':') {
+            return Err(TransmissionAdapterError::InvalidUsername);
+        }
+        let encoded = STANDARD.encode(format!("{}:{}", credentials.username, credentials.password));
+        let mut authorization = HeaderValue::from_str(&format!("Basic {encoded}"))?;
+        authorization.set_sensitive(true);
+        headers.insert(AUTHORIZATION, authorization);
+    }
+    let http_client =
+        Client::builder().default_headers(headers).timeout(REQUEST_TIMEOUT).build()?;
+
+    Ok((endpoint, http_client))
 }
 
 impl DownloadControl for TransmissionRpcAdapter {
     fn add(&self, source: TorrentSource) -> BoxFuture<'_, Result<DownloadId, AppError>> {
         Box::pin(async move {
-            let filename = match source {
-                TorrentSource::Magnet(value) | TorrentSource::Url(value) => value,
-                TorrentSource::TorrentFileName(_) => {
-                    return Err(capability_error(
-                        "adding uploaded torrent files is not supported yet",
-                    ));
-                }
-            };
+            let filename = source_filename(source)?;
             let response = self
                 .client
                 .torrent_add(TorrentAddArgs {
@@ -181,6 +181,15 @@ impl DownloadControl for TransmissionRpcAdapter {
     }
 }
 
+fn source_filename(source: TorrentSource) -> Result<String, AppError> {
+    match source {
+        TorrentSource::Magnet(value) | TorrentSource::Url(value) => Ok(value),
+        TorrentSource::TorrentFileName(_) => {
+            Err(capability_error("adding uploaded torrent files is not supported yet"))
+        }
+    }
+}
+
 fn ensure_success(result: &str) -> Result<(), AppError> {
     if result == "success" {
         Ok(())
@@ -199,15 +208,39 @@ fn torrent_download_id(torrent: &Torrent) -> Result<DownloadId, AppError> {
 }
 
 fn map_torrent(torrent: &Torrent) -> Result<DownloadStatus, AppError> {
-    let id = torrent_download_id(torrent)?;
-    let name = required(torrent.name.as_deref(), "name")?;
-    let progress = progress_percent(torrent.percent_done)?;
-    let state = map_state(torrent.status, torrent.error, progress)?;
-    let download_rate = non_negative_rate(torrent.rate_download, "rateDownload")?;
-    let upload_rate = non_negative_rate(torrent.rate_upload, "rateUpload")?;
+    DownloadRow {
+        hash_string: required(torrent.hash_string.as_deref(), "hashString")?.to_owned(),
+        name: required(torrent.name.as_deref(), "name")?.to_owned(),
+        percent_done: torrent.percent_done,
+        status: torrent.status,
+        error: torrent.error,
+        rate_download: torrent.rate_download,
+        rate_upload: torrent.rate_upload,
+    }
+    .into_status()
+}
 
-    DownloadStatus::new(id, name, state, progress, download_rate, upload_rate)
-        .map_err(capability_error)
+#[derive(serde::Deserialize)]
+struct DownloadRow {
+    hash_string: String,
+    name: String,
+    percent_done: Option<f32>,
+    status: Option<TorrentStatus>,
+    error: Option<ErrorType>,
+    rate_download: Option<i64>,
+    rate_upload: Option<i64>,
+}
+
+impl DownloadRow {
+    fn into_status(self) -> Result<DownloadStatus, AppError> {
+        let id = DownloadId::new(self.hash_string).map_err(capability_error)?;
+        let progress = progress_percent(self.percent_done)?;
+        let state = map_state(self.status, self.error, progress)?;
+        let download_rate = non_negative_rate(self.rate_download, "rateDownload")?;
+        let upload_rate = non_negative_rate(self.rate_upload, "rateUpload")?;
+        DownloadStatus::new(id, self.name, state, progress, download_rate, upload_rate)
+            .map_err(capability_error)
+    }
 }
 
 fn required<'a>(value: Option<&'a str>, field: &str) -> Result<&'a str, AppError> {
@@ -269,6 +302,7 @@ mod tests {
     };
 
     use super::*;
+    use serde_json::{Value, json};
 
     const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -381,6 +415,89 @@ mod tests {
         let result = adapter.add(TorrentSource::TorrentFileName("upload.torrent".to_owned())).await;
 
         assert!(matches!(result, Err(AppError::CapabilityFailed { .. })));
+    }
+
+    fn json_server(result: &Value) -> (JsonRpcAdapter, thread::JoinHandle<Vec<String>>) {
+        let (endpoint, server) =
+            rpc_server(&json!({"jsonrpc":"2.0","id":1,"result":result}).to_string());
+        (JsonRpcAdapter::new(&endpoint, None).unwrap(), server)
+    }
+
+    fn json_request(server: thread::JoinHandle<Vec<String>>) -> Value {
+        let requests = server.join().unwrap();
+        assert!(requests[1].contains("x-transmission-session-id: test-session"));
+        let body = requests[1].split_once("\r\n\r\n").unwrap().1;
+        let request: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(request["jsonrpc"], "2.0");
+        assert_eq!(request["id"], 1);
+        request
+    }
+
+    #[tokio::test]
+    async fn json_add_and_duplicate_return_the_stable_hash() {
+        for key in ["torrent_added", "torrent_duplicate"] {
+            let (adapter, server) = json_server(&json!({(key):{"id":7,"hash_string":HASH}}));
+            let source = "magnet:?xt=urn:btih:test";
+            let id = adapter.add(TorrentSource::Magnet(source.into())).await.unwrap();
+            assert_eq!(id.as_str(), HASH);
+            let request = json_request(server);
+            assert_eq!(request["method"], "torrent_add");
+            assert_eq!(request["params"], json!({"filename":source}));
+        }
+        let (adapter, server) = json_server(&json!({"torrent_added":{"id":7}}));
+        assert!(
+            adapter
+                .add(TorrentSource::Url("https://example.org/test.torrent".into()))
+                .await
+                .is_err()
+        );
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn json_list_maps_downloads() {
+        let (adapter, server) = json_server(
+            &json!({"torrents":[{"id":7,"hash_string":HASH,"name":"Router image","status":4,"percent_done":0.42,"error":0,"rate_download":1024,"rate_upload":12}]}),
+        );
+        let downloads = adapter.list().await.unwrap();
+        let request = json_request(server);
+        assert_eq!(request["method"], "torrent_get");
+        assert!(request["params"]["fields"].as_array().unwrap().contains(&json!("hash_string")));
+        assert_eq!(downloads[0].id().as_str(), HASH);
+        assert_eq!(downloads[0].state(), DownloadState::Downloading);
+        assert_eq!(downloads[0].progress_percent(), 42);
+        assert_eq!(downloads[0].download_rate_bytes_per_second(), Some(1024));
+    }
+
+    #[tokio::test]
+    async fn json_stop_and_remove_target_one_hash_and_set_deletion_explicitly() {
+        let (adapter, server) = json_server(&json!({}));
+        adapter.stop(DownloadId::new(HASH).unwrap()).await.unwrap();
+        let request = json_request(server);
+        assert_eq!(request["method"], "torrent_stop");
+        assert_eq!(request["params"], json!({"ids":[HASH]}));
+        for delete_data in [false, true] {
+            let (adapter, server) = json_server(&json!({}));
+            adapter.remove(DownloadId::new(HASH).unwrap(), delete_data).await.unwrap();
+            let request = json_request(server);
+            assert_eq!(request["method"], "torrent_remove");
+            assert_eq!(request["params"], json!({"ids":[HASH],"delete_local_data":delete_data}));
+        }
+    }
+
+    #[tokio::test]
+    async fn json_rejects_errors_and_mismatched_replies_without_echoing_payloads() {
+        for reply in [
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"private"}}),
+            json!({"jsonrpc":"2.0","id":2,"result":{}}),
+            json!({"jsonrpc":"2.0","id":1}),
+        ] {
+            let (endpoint, server) = rpc_server(&reply.to_string());
+            let adapter = JsonRpcAdapter::new(&endpoint, None).unwrap();
+            let error = adapter.stop(DownloadId::new(HASH).unwrap()).await.unwrap_err();
+            assert!(!error.to_string().contains("private"));
+            server.join().unwrap();
+        }
     }
 
     fn rpc_server(success_body: &str) -> (String, thread::JoinHandle<Vec<String>>) {
