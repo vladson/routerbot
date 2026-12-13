@@ -20,7 +20,7 @@ routerbot-adapter-keenetic = { version = "0.1.0", path = "../adapters/keenetic",
 routerbot-adapter-kubernetes = { version = "0.1.0", path = "../adapters/kubernetes", optional = true }
 routerbot-adapter-dlna-k8s = { version = "0.1.0", path = "../adapters/dlna-k8s", optional = true }
 routerbot-adapter-command = { version = "0.1.0", path = "../adapters/command", optional = true }
-tokio = { version = "=1.53.4", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
