@@ -7,7 +7,7 @@ use std::{
 };
 
 use routerbot_app::{AppError, CommandResponse, CommandService};
-use routerbot_core::{ActionRisk, BotCommand, DownloadId};
+use routerbot_core::{ActionRisk, BotCommand, DownloadId, Permission};
 use teloxide::{
     dispatching::{UpdateFilterExt, UpdateHandler},
     payloads::{
@@ -25,8 +25,10 @@ use crate::{
     confirmation::{ConfirmationKey, ConfirmationResolution, ConfirmationStore},
     downloads::{View, is_active},
     format::{format_app_error, format_command_response, format_confirmation},
+    upload,
 };
 
+const KEEP_CALLBACK: &str = "routerbot:keep";
 const CONFIRM_CALLBACK: &str = "routerbot:confirm";
 const CANCEL_CALLBACK: &str = "routerbot:cancel";
 const ACCESS_DENIED: &str = "Access denied.";
@@ -85,6 +87,32 @@ async fn handle_message(
     message: Message,
     state: Arc<RuntimeState>,
 ) -> HandlerResult {
+    let user_id = message.from.as_ref().map(|user| user.id.0);
+    let allowed = state.access_policy.is_allowed(message.chat.id.0, user_id);
+    if let Some(document) = message.document() {
+        if !upload::is_torrent(document.file_name.as_deref()) {
+            return Ok(());
+        }
+        if !allowed || !state.command_service.permits(Permission::AddTorrent) {
+            bot.send_message(message.chat.id, ACCESS_DENIED).await?;
+            return Ok(());
+        }
+        let source = match upload::fetch(&bot, document).await {
+            Ok(source) => source,
+            Err(reason) => {
+                bot.send_message(message.chat.id, reason).await?;
+                return Ok(());
+            }
+        };
+        return execute_and_reply(
+            &bot,
+            message.chat.id,
+            BotCommand::AddTorrent { source },
+            View::default(),
+            &state.command_service,
+        )
+        .await;
+    }
     let Some(text) = message.text() else {
         return Ok(());
     };
@@ -96,19 +124,26 @@ async fn handle_message(
             return Ok(());
         }
     };
-    let user_id = message.from.as_ref().map(|user| user.id.0);
-    if !state.access_policy.is_allowed(message.chat.id.0, user_id) {
+    if !allowed {
         bot.send_message(message.chat.id, ACCESS_DENIED).await?;
         return Ok(());
     }
-    let view = if command == TelegramCommand::SelectStop {
-        let Some(user) = user_id else {
+    let view = match (&command, user_id) {
+        (TelegramCommand::SelectStop, Some(user))
+            if state.command_service.permits(Permission::StopDownload) =>
+        {
+            View::stop_picker(user, 0)
+        }
+        (TelegramCommand::SelectRemove { delete_data }, Some(user))
+            if state.command_service.permits(Permission::RemoveDownload) =>
+        {
+            View::remove_picker(user, 0, *delete_data)
+        }
+        (TelegramCommand::SelectStop | TelegramCommand::SelectRemove { .. }, _) => {
             bot.send_message(message.chat.id, ACCESS_DENIED).await?;
             return Ok(());
-        };
-        View::stop_picker(user, 0)
-    } else {
-        View::default()
+        }
+        _ => View::default(),
     };
     let command = match command.into_bot_command() {
         Ok(command) => command,
@@ -118,42 +153,66 @@ async fn handle_message(
         }
     };
 
-    if command.action_risk() == ActionRisk::Dangerous {
-        if let Err(error) = state.command_service.authorize(&command) {
-            send_app_error(&bot, message.chat.id, &error).await?;
-            return Ok(());
-        }
-        let Some(user_id) = user_id else {
+    if command.action_risk() == ActionRisk::Dangerous
+        || matches!(command, BotCommand::RemoveDownload { .. })
+    {
+        let Some(user) = user_id else {
             bot.send_message(message.chat.id, ACCESS_DENIED).await?;
             return Ok(());
         };
-        let keyboard = InlineKeyboardMarkup::new([[
-            InlineKeyboardButton::callback("Confirm", CONFIRM_CALLBACK),
-            InlineKeyboardButton::callback("Cancel", CANCEL_CALLBACK),
-        ]]);
-        let confirmation_message = bot
-            .send_message(message.chat.id, format_confirmation(&command))
-            .reply_markup(keyboard)
-            .await?;
-        state.confirmations.lock().expect("confirmation store lock must not be poisoned").insert(
-            ConfirmationKey {
-                chat_id: confirmation_message.chat.id.0,
-                message_id: confirmation_message.id.0,
-            },
-            user_id,
-            command,
-            Instant::now(),
-        );
-        return Ok(());
+        return ask_confirmation(&bot, &state, message.chat.id, user, command).await;
     }
 
     execute_and_reply(&bot, message.chat.id, command, view, &state.command_service).await
 }
 
+async fn ask_confirmation(
+    bot: &Bot,
+    state: &RuntimeState,
+    chat: teloxide::types::ChatId,
+    user: u64,
+    command: BotCommand,
+) -> HandlerResult {
+    if let Err(error) = state.command_service.authorize(&command) {
+        return send_app_error(bot, chat, &error).await;
+    }
+    let (text, keyboard) = if let BotCommand::RemoveDownload { id, delete_data } = &command {
+        match removal::prompt(&state.command_service, id, *delete_data).await {
+            Ok(Some(prompt)) => prompt,
+            Ok(None) => {
+                bot.send_message(chat, removal::STALE).await?;
+                return Ok(());
+            }
+            Err(error) => return send_app_error(bot, chat, &error).await,
+        }
+    } else {
+        (
+            format_confirmation(&command),
+            InlineKeyboardMarkup::new([[
+                InlineKeyboardButton::callback("Confirm", CONFIRM_CALLBACK),
+                InlineKeyboardButton::callback("Cancel", CANCEL_CALLBACK),
+            ]]),
+        )
+    };
+    let message = bot.send_message(chat, text).reply_markup(keyboard).await?;
+    state.confirmations.lock().expect("confirmation store lock must not be poisoned").insert(
+        ConfirmationKey { chat_id: chat.0, message_id: message.id.0 },
+        user,
+        command,
+        Instant::now(),
+    );
+    Ok(())
+}
+
+mod removal;
+
 #[derive(Debug, PartialEq, Eq)]
 enum Callback {
     Downloads(View),
+    Details(View, DownloadId),
     Stop(DownloadId),
+    Remove(DownloadId, bool),
+    KeepFiles,
     Confirmation(bool),
 }
 
@@ -167,19 +226,33 @@ fn parse_callback(
         return Err(ACCESS_DENIED);
     }
     if let Some((kind, rest)) = data.split_once(':')
-        && matches!(kind, "stop" | "picker")
+        && matches!(kind, "stop" | "picker" | "rm" | "keep" | "remove-page" | "keep-page")
     {
         let (owner, value) = rest.split_once(':').ok_or("Invalid button.")?;
         if u64::from_str_radix(owner, 16) != Ok(user) {
             return Err(ACCESS_DENIED);
         }
-        if kind == "picker" {
+        if matches!(kind, "picker" | "remove-page" | "keep-page") {
             let page = value.parse().map_err(|_| "Invalid page.")?;
-            return Ok(Callback::Downloads(View::stop_picker(user, page)));
+            let view = if kind == "picker" {
+                View::stop_picker(user, page)
+            } else {
+                View::remove_picker(user, page, kind == "remove-page")
+            };
+            return Ok(Callback::Downloads(view));
         }
-        return DownloadId::new(value).map(Callback::Stop).map_err(|_| "Invalid download.");
+        let id = DownloadId::new(value).map_err(|_| "Invalid download.")?;
+        return Ok(if kind == "stop" {
+            Callback::Stop(id)
+        } else {
+            Callback::Remove(id, kind == "rm")
+        });
+    }
+    if let Some((view, id)) = View::parse_item(data) {
+        return Ok(Callback::Details(view, id));
     }
     match data {
+        KEEP_CALLBACK => Ok(Callback::KeepFiles),
         CONFIRM_CALLBACK => Ok(Callback::Confirmation(true)),
         CANCEL_CALLBACK => Ok(Callback::Confirmation(false)),
         _ => View::parse(data).map(Callback::Downloads).ok_or("Invalid button."),
@@ -192,6 +265,7 @@ async fn update_downloads(
     chat_id: teloxide::types::ChatId,
     message_id: MessageId,
     view: View,
+    selection: Option<DownloadId>,
     service: &CommandService,
 ) -> HandlerResult {
     let downloads = match service.execute(BotCommand::ListDownloads).await {
@@ -202,7 +276,10 @@ async fn update_downloads(
             return answer_callback(bot, query, format_app_error(&error), true).await;
         }
     };
-    let page = view.render(&downloads);
+    let page = match selection {
+        Some(id) => view.details(&downloads, &id, query.from.id.0, service),
+        None => view.render(&downloads),
+    };
     match bot.edit_message_text(chat_id, message_id, page.text).reply_markup(page.keyboard).await {
         Ok(_) => {
             bot.answer_callback_query(query.id).await?;
@@ -237,6 +314,17 @@ async fn stop_selected(service: &CommandService, id: DownloadId) -> Result<Strin
     };
     service.execute(command).await?;
     Ok(format!("Stopped {}", crate::format::truncate_utf16(download.name().to_owned(), 180)))
+}
+
+// Keep the route back to the browser after consuming an action. Standalone
+// pickers have their own pagination callbacks and are cleared completely.
+fn return_keyboard(keyboard: Option<&InlineKeyboardMarkup>) -> InlineKeyboardMarkup {
+    let back = keyboard.into_iter().flat_map(|kb| kb.inline_keyboard.iter().flatten()).find(|button| {
+        matches!(&button.kind, InlineKeyboardButtonKind::CallbackData(data) if View::parse(data).is_some())
+    });
+    back.map_or_else(InlineKeyboardMarkup::default, |button| {
+        InlineKeyboardMarkup::new([[button.clone()]])
+    })
 }
 
 fn has_button(keyboard: &InlineKeyboardMarkup, data: &str) -> bool {
@@ -282,6 +370,22 @@ async fn handle_callback(
         Err(reason) => return answer_callback(&bot, query, reason, true).await,
     };
     let confirm = match callback {
+        Callback::Remove(id, delete_data) => {
+            bot.answer_callback_query(query.id).await?;
+            ask_confirmation(
+                &bot,
+                &state,
+                chat_id,
+                user_id,
+                BotCommand::RemoveDownload { id, delete_data },
+            )
+            .await?;
+            bot.edit_message_reply_markup(chat_id, message_id)
+                .reply_markup(return_keyboard(keyboard))
+                .await?;
+            return Ok(());
+        }
+        Callback::KeepFiles => true,
         Callback::Stop(id) => {
             bot.answer_callback_query(query.id).await?;
             let text = match stop_selected(&state.command_service, id).await {
@@ -292,9 +396,21 @@ async fn handle_callback(
                 }
             };
             bot.edit_message_text(chat_id, message_id, text)
-                .reply_markup(InlineKeyboardMarkup::default())
+                .reply_markup(return_keyboard(keyboard))
                 .await?;
             return Ok(());
+        }
+        Callback::Details(view, id) => {
+            return update_downloads(
+                &bot,
+                query,
+                chat_id,
+                message_id,
+                view,
+                Some(id),
+                &state.command_service,
+            )
+            .await;
         }
         Callback::Downloads(view) => {
             return update_downloads(
@@ -303,26 +419,48 @@ async fn handle_callback(
                 chat_id,
                 message_id,
                 view,
+                None,
                 &state.command_service,
             )
             .await;
         }
         Callback::Confirmation(confirm) => confirm,
     };
-    let resolution =
-        state.confirmations.lock().expect("confirmation store lock must not be poisoned").resolve(
-            ConfirmationKey { chat_id: chat_id.0, message_id: message_id.0 },
-            user_id,
-            confirm,
-            Instant::now(),
-        );
+    handle_confirmation(
+        &bot,
+        query,
+        &state,
+        ConfirmationKey { chat_id: chat_id.0, message_id: message_id.0 },
+        confirm,
+    )
+    .await
+}
+
+async fn handle_confirmation(
+    bot: &Bot,
+    query: CallbackQuery,
+    state: &RuntimeState,
+    key: ConfirmationKey,
+    confirm: bool,
+) -> HandlerResult {
+    let chat_id = teloxide::types::ChatId(key.chat_id);
+    let message_id = MessageId(key.message_id);
+    let user_id = query.from.id.0;
+    let keep_files = query.data.as_deref() == Some(KEEP_CALLBACK);
+    let resolution = state
+        .confirmations
+        .lock()
+        .expect("confirmation store lock must not be poisoned")
+        .resolve(key, user_id, confirm, Instant::now());
 
     match resolution {
         ConfirmationResolution::Confirmed(command) => {
-            answer_callback(&bot, query, "Confirmed.", false).await?;
-            clear_keyboard(&bot, chat_id, message_id).await?;
-            let text = match state.command_service.execute(command).await {
-                Ok(response) => format_command_response(&response),
+            answer_callback(bot, query, "Confirmed.", false).await?;
+            clear_keyboard(bot, chat_id, message_id).await?;
+            let text = match removal::execute_confirmed(&state.command_service, command, keep_files)
+                .await
+            {
+                Ok(text) => text,
                 Err(error) => {
                     log_app_error(&error);
                     format_app_error(&error).to_owned()
@@ -331,21 +469,21 @@ async fn handle_callback(
             bot.edit_message_text(chat_id, message_id, text).await?;
         }
         ConfirmationResolution::Canceled => {
-            answer_callback(&bot, query, "Canceled.", false).await?;
-            clear_keyboard(&bot, chat_id, message_id).await?;
+            answer_callback(bot, query, "Canceled.", false).await?;
+            clear_keyboard(bot, chat_id, message_id).await?;
             bot.edit_message_text(chat_id, message_id, "Action canceled.").await?;
         }
         ConfirmationResolution::Expired => {
-            answer_callback(&bot, query, "Confirmation expired.", true).await?;
-            clear_keyboard(&bot, chat_id, message_id).await?;
+            answer_callback(bot, query, "Confirmation expired.", true).await?;
+            clear_keyboard(bot, chat_id, message_id).await?;
             bot.edit_message_text(chat_id, message_id, "Confirmation expired.").await?;
         }
         ConfirmationResolution::Forbidden => {
-            answer_callback(&bot, query, ACCESS_DENIED, true).await?;
+            answer_callback(bot, query, ACCESS_DENIED, true).await?;
         }
         ConfirmationResolution::Missing => {
-            answer_callback(&bot, query, "Confirmation is no longer available.", true).await?;
-            clear_keyboard(&bot, chat_id, message_id).await?;
+            answer_callback(bot, query, "Confirmation is no longer available.", true).await?;
+            clear_keyboard(bot, chat_id, message_id).await?;
         }
     }
     Ok(())

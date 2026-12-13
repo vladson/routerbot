@@ -110,15 +110,8 @@ fn http_client(
 impl DownloadControl for TransmissionRpcAdapter {
     fn add(&self, source: TorrentSource) -> BoxFuture<'_, Result<DownloadId, AppError>> {
         Box::pin(async move {
-            let filename = source_filename(source)?;
-            let response = self
-                .client
-                .torrent_add(TorrentAddArgs {
-                    filename: Some(filename),
-                    ..TorrentAddArgs::default()
-                })
-                .await
-                .map_err(capability_error)?;
+            let response =
+                self.client.torrent_add(add_arguments(source)?).await.map_err(capability_error)?;
             ensure_success(&response.result)?;
 
             let torrent = match response.arguments {
@@ -181,13 +174,25 @@ impl DownloadControl for TransmissionRpcAdapter {
     }
 }
 
-fn source_filename(source: TorrentSource) -> Result<String, AppError> {
+fn add_arguments(source: TorrentSource) -> Result<TorrentAddArgs, AppError> {
+    let mut args = TorrentAddArgs::default();
     match source {
-        TorrentSource::Magnet(value) | TorrentSource::Url(value) => Ok(value),
+        TorrentSource::Magnet(value) | TorrentSource::Url(value) => args.filename = Some(value),
+        TorrentSource::Metainfo(bytes) => {
+            // Transmission validates the full bencoded dictionary.
+            if !bytes.starts_with(b"d")
+                || !bytes.ends_with(b"e")
+                || !bytes.windows(7).any(|part| part == b"4:infod")
+            {
+                return Err(capability_error("Invalid torrent metainfo"));
+            }
+            args.metainfo = Some(STANDARD.encode(bytes));
+        }
         TorrentSource::TorrentFileName(_) => {
-            Err(capability_error("adding uploaded torrent files is not supported yet"))
+            return Err(capability_error("Torrent contents are required"));
         }
     }
+    Ok(args)
 }
 
 fn ensure_success(result: &str) -> Result<(), AppError> {
@@ -373,7 +378,7 @@ mod tests {
         assert_eq!(downloads[0].progress_percent(), 42);
         assert_eq!(downloads[0].download_rate_bytes_per_second(), Some(1024));
         assert!(requests[0].contains(r#""method":"torrent-get""#));
-        assert!(requests[0].contains(r#""hashstring""#));
+        assert!(requests[0].contains(r#""hashString""#));
     }
 
     #[tokio::test]
@@ -408,7 +413,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn uploaded_torrent_file_is_rejected_before_rpc() {
+    async fn both_protocols_send_binary_metainfo_without_a_filename() {
+        let bytes = b"d4:infod4:name3:a\xffbee";
+        let expected = json!({"metainfo":STANDARD.encode(bytes)});
+        let (endpoint, server) = rpc_server(
+            &json!({
+                "arguments":{"torrent-added":{"hashString":HASH,"id":7,"name":"test"}},
+                "result":"success"
+            })
+            .to_string(),
+        );
+        let legacy = TransmissionRpcAdapter::new(&endpoint, None).unwrap();
+        let id = legacy.add(TorrentSource::Metainfo(bytes.to_vec())).await.unwrap();
+        assert_eq!(id.as_str(), HASH);
+        let requests = server.join().unwrap();
+        let (_, body) = requests[1].split_once("\r\n\r\n").unwrap();
+        let request: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(request["arguments"], expected);
+
+        let (modern, server) = json_server(&json!({"torrent_added":{"hash_string":HASH}}));
+        let id = modern.add(TorrentSource::Metainfo(bytes.to_vec())).await.unwrap();
+        assert_eq!(id.as_str(), HASH);
+        assert_eq!(json_request(server)["params"], expected);
+    }
+
+    #[test]
+    fn rejects_non_torrent_content() {
+        for bytes in [b"".as_slice(), b"not a torrent", b"d4:name3:fooe"] {
+            assert!(add_arguments(TorrentSource::Metainfo(bytes.to_vec())).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn filename_without_torrent_bytes_is_rejected_before_rpc() {
         let adapter = TransmissionRpcAdapter::new("http://127.0.0.1:1/transmission/rpc", None)
             .expect("adapter should be constructed");
 
@@ -553,6 +590,6 @@ mod tests {
             assert_ne!(count, 0, "request ended before body was complete");
             bytes.extend_from_slice(&buffer[..count]);
         }
-        String::from_utf8(bytes).expect("mock request should be UTF-8").to_ascii_lowercase()
+        format!("{headers}{}", std::str::from_utf8(&bytes[header_end..]).unwrap())
     }
 }

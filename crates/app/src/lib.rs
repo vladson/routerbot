@@ -14,4 +14,4 @@ pub use capabilities::{
 };
 pub use error::{AppError, Capability};
 pub use registry::CapabilityRegistry;
-pub use service::{CommandResponse, CommandService};
+pub use service::{CommandResponse, CommandService, StatusReading};

@@ -34,9 +34,9 @@ Select the protocol on each `transmission.rpc` adapter.
 - Omit `protocol` or use `protocol: legacy` for Transmission 3.00 (RPC 16) on Keenetic.
 - Use `protocol: json_rpc` for Transmission 4.1 (JSON-RPC 2.0, tested with 4.1.4).
 
-Routerbot uses the selected protocol for every request. Both clients support magnet
-and torrent URL additions, listing, stopping and removing downloads by stable hash.
-Removal preserves local data unless the caller requests deletion and confirms it.
+Routerbot uses the selected protocol for every request. Both clients accept
+magnet links, torrent URLs and uploaded torrent metadata. They list, stop and
+remove downloads by stable hash. Telegram asks for confirmation before removal.
 Both clients send HTTP Basic credentials in a sensitive header.
 
 Example configuration files live under `examples/`.
@@ -76,6 +76,12 @@ Send `/downloads` in a private chat with the bot to verify the full path.
 
 ## Telegram Commands
 
+`/start` and `/help` show only configured commands that the caller may use.
+They do not contact the configured adapters. `/status` shows device uptime when
+supported and lists download counts by state when the caller can list downloads.
+A failed read marks that part of the report unavailable. The report excludes
+torrent names, identifiers and backend error details.
+
 The Telegram adapter supports:
 
 ```text
@@ -85,24 +91,53 @@ The Telegram adapter supports:
 /downloads
 /add <magnet-or-http(s)-url>
 /stop [download-id]
-/remove <download-id> [--delete-data]
+/remove [download-id] [--keep-data | --delete-data]
 /rescan
 /reboot
 ```
 
-`/reboot` and `/remove <download-id> --delete-data` require confirmation through
-inline buttons. `/downloads` shows five items per page and counts across the full list.
+### Add a torrent
+
+Send a `.torrent` document of up to 4 MiB or paste a BitTorrent magnet link as
+a standalone message. Both start an add request immediately. You can still use
+`/add` with a magnet or HTTP(S) URL. Ordinary text and standalone HTTP links
+are ignored. Routerbot reads documents into memory and sends their metadata
+directly to Transmission. It never opens a path supplied in a filename.
+
+### Browse and stop downloads
+
+`/downloads` shows five items per page and counts across the full list.
 **Active** includes downloading and seeding even at zero speed. **Completed**
 shows finished, non-seeding items. **All** also includes queued, paused, stopped
 and failed downloads. Use **Prev**, **Next** or **Refresh** to update the same
 message. Names that look identical after whitespace cleanup or truncation have a short
 hash suffix for identification.
 
-Use `/stop` to list active downloads. Only the requester can use the picker.
+Tap a number to see the latest state and full hash for that torrent. **Stop**
+immediately stops a downloading or seeding torrent. **Remove…** opens the
+confirmation below for any state. Only permitted actions appear, and only the
+person who opened the details can use those buttons. **Back to downloads**
+returns to the same filter and page, or the last available page if the list shrank.
+
+You can also use `/stop` to list active downloads. Only the requester can use the picker.
 Tap **Stop 1** to immediately stop the first displayed torrent without deleting
 its data. The bot checks that the selected hash is still downloading or seeding.
 If it has disappeared or become inactive, run `/stop` again for a fresh list.
 
 For direct `/stop <download-id>` and `/remove` commands, use the full hash from
 Transmission or the `/add` response. Short suffixes are display-only.
-Torrent file uploads are not yet supported.
+
+### Remove downloads
+
+**Changed default:** `/remove` now proposes deleting the downloaded files.
+Use `/remove` to browse all downloads, including completed ones, or supply the
+full hash. Verify the name and hash before choosing an action.
+
+- **Delete torrent and files** permanently deletes the local data.
+- **Remove torrent only · Keep files** removes the torrent from Transmission and leaves the files on disk.
+- **Cancel** leaves both untouched.
+
+Use `/remove --keep-data` or `/remove <download-id> --keep-data` to hide the
+deletion option entirely. The previous `--delete-data` flag remains accepted.
+Removal requires list and remove permissions. Only the requester can confirm.
+The prompt expires after two minutes. `/reboot` also requires confirmation.

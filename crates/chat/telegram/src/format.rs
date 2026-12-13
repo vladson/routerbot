@@ -1,20 +1,40 @@
 //! User-facing Telegram message formatting.
 
-use crate::downloads::View;
-use routerbot_app::{AppError, CommandResponse};
-use routerbot_core::BotCommand;
+use crate::downloads::{STATES, View, format_state};
+use routerbot_app::{AppError, CommandResponse, StatusReading};
+use routerbot_core::{BotCommand, Permission};
+use std::fmt::Write as _;
 
 const TELEGRAM_MESSAGE_LIMIT: usize = 4096;
 
-pub(crate) const HELP_TEXT: &str = "Routerbot commands:\n\
-/status — show Routerbot status\n\
-/downloads — list downloads\n\
-/add <magnet-or-http(s)-url> — add a torrent\n\
-/stop [download-id] — choose an active download or stop by ID\n\
-/remove <download-id> [--delete-data] — remove a download\n\
-/rescan — rescan media\n\
-/reboot — reboot the configured device\n\
-/help — show this help";
+fn format_help(available: &[Permission]) -> String {
+    let mut text = String::from("Routerbot commands");
+    for permission in available {
+        let line = match permission {
+            Permission::ViewHelp => "/help — show available commands",
+            Permission::ViewStatus => "/status — show system status",
+            Permission::ListDownloads => {
+                "/downloads — browse downloads and tap a number for actions"
+            }
+            Permission::AddTorrent => {
+                "/add <magnet-or-url> — or send a magnet or .torrent document"
+            }
+            Permission::StopDownload if available.contains(&Permission::ListDownloads) => {
+                "/stop [download-id] — choose an active download or stop by ID"
+            }
+            Permission::StopDownload => "/stop <download-id> — stop by ID",
+            Permission::RemoveDownload => {
+                "/remove [download-id] — delete files by default, or use --keep-data"
+            }
+            Permission::RescanMedia => "/rescan — rescan media",
+            Permission::RebootDevice => "/reboot — reboot the configured device",
+            Permission::RestartWorkload => continue,
+        };
+        text.push('\n');
+        text.push_str(line);
+    }
+    text
+}
 
 /// Formats an application command response as Telegram-safe plain text.
 ///
@@ -23,11 +43,30 @@ pub(crate) const HELP_TEXT: &str = "Routerbot commands:\n\
 #[must_use]
 pub fn format_command_response(response: &CommandResponse) -> String {
     let text = match response {
-        CommandResponse::Help => HELP_TEXT.to_owned(),
-        CommandResponse::Status { device_uptime } => device_uptime.map_or_else(
-            || "Routerbot is running.".to_owned(),
-            |uptime| format!("Routerbot is running.\nDevice uptime: {}.", format_duration(uptime)),
-        ),
+        CommandResponse::Help { available } => format_help(available),
+        CommandResponse::Status { device_uptime, downloads } => {
+            let mut text = String::from("Routerbot is running.");
+            match device_uptime {
+                StatusReading::Available(uptime) => {
+                    write!(text, "\nDevice uptime: {}.", format_duration(*uptime)).unwrap();
+                }
+                StatusReading::Unavailable => text.push_str("\nDevice uptime unavailable."),
+                StatusReading::Omitted => {}
+            }
+            match downloads {
+                StatusReading::Available(counts) => {
+                    write!(text, "\n\n📦 Downloads · {}", counts.values().sum::<usize>()).unwrap();
+                    for state in STATES {
+                        if let Some(count) = counts.get(&state) {
+                            write!(text, "\n{count} {}", format_state(state)).unwrap();
+                        }
+                    }
+                }
+                StatusReading::Unavailable => text.push_str("\nDownload status unavailable."),
+                StatusReading::Omitted => {}
+            }
+            text
+        }
         CommandResponse::Downloads(downloads) => View::default().render(downloads).text,
         CommandResponse::TorrentAdded(id) => format!("Torrent added: {}", id.as_str()),
         CommandResponse::DownloadStopped(id) => format!("Download stopped: {}", id.as_str()),
@@ -155,9 +194,33 @@ mod tests {
     }
 
     #[test]
+    fn status_orders_counts_and_keeps_partial_results() {
+        let response = CommandResponse::Status {
+            device_uptime: StatusReading::Unavailable,
+            downloads: StatusReading::Available(
+                [(DownloadState::Completed, 20), (DownloadState::Seeding, 1)].into(),
+            ),
+        };
+        assert_eq!(
+            format_command_response(&response),
+            "Routerbot is running.\nDevice uptime unavailable.\n\n📦 Downloads · 21\n1 seeding\n20 completed"
+        );
+        let response = CommandResponse::Status {
+            device_uptime: StatusReading::Available(std::time::Duration::from_secs(60)),
+            downloads: StatusReading::Unavailable,
+        };
+        assert_eq!(
+            format_command_response(&response),
+            "Routerbot is running.\nDevice uptime: 1m.\nDownload status unavailable."
+        );
+    }
+
+    #[test]
     fn formats_device_uptime() {
-        let response =
-            CommandResponse::Status { device_uptime: Some(std::time::Duration::from_secs(62_055)) };
+        let response = CommandResponse::Status {
+            device_uptime: StatusReading::Available(std::time::Duration::from_secs(62_055)),
+            downloads: StatusReading::Omitted,
+        };
         assert_eq!(
             format_command_response(&response),
             "Routerbot is running.\nDevice uptime: 17h 14m."

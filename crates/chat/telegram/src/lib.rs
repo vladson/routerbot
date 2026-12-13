@@ -10,6 +10,7 @@ mod confirmation;
 mod downloads;
 mod format;
 mod runtime;
+mod upload;
 
 pub use access::TelegramAccessPolicy;
 pub use command::{TelegramCommand, TelegramCommandParseError};

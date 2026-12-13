@@ -1,13 +1,14 @@
 //! Telegram download browser and active download picker.
 use std::{collections::HashMap, fmt::Write as _};
 
-use routerbot_core::{DownloadState, DownloadStatus};
+use routerbot_app::CommandService;
+use routerbot_core::{DownloadId, DownloadState, DownloadStatus, Permission};
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 
 use crate::format::truncate_utf16;
 
 const PAGE_SIZE: usize = 5;
-const STATES: [DownloadState; 7] = [
+pub(super) const STATES: [DownloadState; 7] = [
     DownloadState::Downloading,
     DownloadState::Seeding,
     DownloadState::Queued,
@@ -24,6 +25,10 @@ enum Filter {
     Active,
     Completed,
     Stop(u64),
+    Remove {
+        user: u64,
+        delete_data: bool,
+    },
 }
 
 impl Filter {
@@ -31,7 +36,7 @@ impl Filter {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
+            Self::All | Self::Remove { .. } => "All",
             Self::Active | Self::Stop(_) => "Active",
             Self::Completed => "Completed",
         }
@@ -39,7 +44,7 @@ impl Filter {
 
     fn includes(self, state: DownloadState) -> bool {
         match self {
-            Self::All => true,
+            Self::All | Self::Remove { .. } => true,
             Self::Active | Self::Stop(_) => is_active(state),
             Self::Completed => state == DownloadState::Completed,
         }
@@ -61,7 +66,7 @@ pub(super) fn is_active(state: DownloadState) -> bool {
     matches!(state, DownloadState::Downloading | DownloadState::Seeding)
 }
 
-fn display_name(download: &DownloadStatus) -> String {
+pub(super) fn display_name(download: &DownloadStatus) -> String {
     truncate_utf16(download.name().split_whitespace().collect::<Vec<_>>().join(" "), 180)
 }
 
@@ -70,8 +75,21 @@ impl View {
         Self { filter: Filter::Stop(user), page }
     }
 
+    pub fn remove_picker(user: u64, page: usize, delete_data: bool) -> Self {
+        Self { filter: Filter::Remove { user, delete_data }, page }
+    }
+
     pub fn parse(data: &str) -> Option<Self> {
-        let (label, page) = data.strip_prefix("downloads:")?.split_once(':')?;
+        Self::parse_location(data.strip_prefix("downloads:")?)
+    }
+
+    pub fn parse_item(data: &str) -> Option<(Self, DownloadId)> {
+        let (location, id) = data.strip_prefix("item:")?.rsplit_once(':')?;
+        Some((Self::parse_location(location)?, DownloadId::new(id).ok()?))
+    }
+
+    fn parse_location(location: &str) -> Option<Self> {
+        let (label, page) = location.split_once(':')?;
         let filter = Filter::OPTIONS.into_iter().find(|f| f.label() == label)?;
         Some(Self { filter, page: page.parse().ok()? })
     }
@@ -79,6 +97,10 @@ impl View {
     fn button(self, label: &str) -> InlineKeyboardButton {
         let data = match self.filter {
             Filter::Stop(user) => format!("picker:{user:x}:{}", self.page),
+            Filter::Remove { user, delete_data } => {
+                let kind = if delete_data { "remove-page" } else { "keep-page" };
+                format!("{kind}:{user:x}:{}", self.page)
+            }
             filter => format!("downloads:{}:{}", filter.label(), self.page),
         };
         InlineKeyboardButton::callback(label, data)
@@ -86,11 +108,14 @@ impl View {
 
     fn keyboard(self, pages: usize, choices: &[InlineKeyboardButton]) -> InlineKeyboardMarkup {
         let mut keyboard = InlineKeyboardMarkup::default();
-        if matches!(self.filter, Filter::Stop(_)) {
+        if matches!(self.filter, Filter::Stop(_) | Filter::Remove { .. }) {
             for row in choices.chunks(3) {
                 keyboard.inline_keyboard.push(row.to_vec());
             }
         } else {
+            if !choices.is_empty() {
+                keyboard.inline_keyboard.push(choices.to_vec());
+            }
             keyboard.inline_keyboard.push(
                 Filter::OPTIONS
                     .into_iter()
@@ -120,6 +145,12 @@ impl View {
     pub fn render(self, downloads: &[DownloadStatus]) -> Page {
         let mut text = match self.filter {
             Filter::Stop(_) => String::from("Choose a download to stop\n"),
+            Filter::Remove { delete_data: true, .. } => String::from(
+                "Choose a download to remove. You can keep the files at confirmation.\n",
+            ),
+            Filter::Remove { delete_data: false, .. } => {
+                String::from("Choose a download to remove and keep its files.\n")
+            }
             _ => format!("📦 Downloads · {}\n", downloads.len()),
         };
         // Count across pages and filters so a torrent keeps its tag when switching views.
@@ -155,13 +186,20 @@ impl View {
             write!(text, "\n\nNo {} downloads.", self.filter.label().to_lowercase()).unwrap();
         }
         for (index, download) in rows.iter().enumerate().skip(start).take(PAGE_SIZE) {
-            if let Filter::Stop(user) = self.filter {
-                // A Transmission hash is 40 bytes. Even a 16-digit hex user ID fits in 64 bytes.
-                let data = format!("stop:{user:x}:{}", download.id().as_str());
-                if data.len() <= 64 {
-                    choices
-                        .push(InlineKeyboardButton::callback(format!("Stop {}", index + 1), data));
+            let number = index + 1;
+            let id = download.id().as_str();
+            let (label, data) = match self.filter {
+                Filter::Stop(user) => (format!("Stop {number}"), format!("stop:{user:x}:{id}")),
+                Filter::Remove { user, delete_data } => {
+                    let kind = if delete_data { "rm" } else { "keep" };
+                    (format!("Remove {number}"), format!("{kind}:{user:x}:{id}"))
                 }
+                filter => {
+                    (number.to_string(), format!("item:{}:{}:{id}", filter.label(), view.page))
+                }
+            };
+            if data.len() <= 64 {
+                choices.push(InlineKeyboardButton::callback(label, data));
             }
             let name = display_name(download);
             write!(text, "\n\n{}. {name}", index + 1).unwrap();
@@ -169,22 +207,63 @@ impl View {
                 let short: String = download.id().as_str().chars().take(8).collect();
                 write!(text, " · #{short}").unwrap();
             }
-            write!(text, "\n{} · {}%", format_state(download.state()), download.progress_percent())
-                .unwrap();
-            for (arrow, rate) in [
-                ("↓", download.download_rate_bytes_per_second()),
-                ("↑", download.upload_rate_bytes_per_second()),
-            ] {
-                if let Some(bytes) = rate.filter(|n| *n > 0) {
-                    write!(text, " · {arrow} {}/s", format_bytes(bytes)).unwrap();
-                }
-            }
+            write_status(&mut text, download);
+        }
+        if !choices.is_empty() && Filter::OPTIONS.contains(&self.filter) {
+            text.push_str("\n\nTap a number for details and actions.");
         }
         Page { text, keyboard: view.keyboard(pages, &choices) }
     }
+
+    pub fn details(
+        self,
+        downloads: &[DownloadStatus],
+        id: &DownloadId,
+        user: u64,
+        service: &CommandService,
+    ) -> Page {
+        let back = self.button("‹ Back to downloads");
+        let Some(download) = downloads.iter().find(|d| d.id() == id) else {
+            return Page {
+                text: "This download is no longer available.".into(),
+                keyboard: InlineKeyboardMarkup::new([[back]]),
+            };
+        };
+        let mut text = display_name(download);
+        write_status(&mut text, download);
+        let hash = id.as_str();
+        write!(text, "\n#{hash}").unwrap();
+        let mut actions = Vec::new();
+        if is_active(download.state()) && service.permits(Permission::StopDownload) {
+            actions.push(InlineKeyboardButton::callback("Stop", format!("stop:{user:x}:{hash}")));
+        }
+        if service.permits(Permission::RemoveDownload) {
+            actions.push(InlineKeyboardButton::callback("Remove…", format!("rm:{user:x}:{hash}")));
+        }
+        let mut keyboard = InlineKeyboardMarkup::default();
+        actions.retain(|button| matches!(&button.kind, teloxide::types::InlineKeyboardButtonKind::CallbackData(data) if data.len() <= 64));
+        if !actions.is_empty() {
+            keyboard.inline_keyboard.push(actions);
+        }
+        keyboard.inline_keyboard.push(vec![back]);
+        Page { text, keyboard }
+    }
 }
 
-const fn format_state(state: DownloadState) -> &'static str {
+fn write_status(text: &mut String, download: &DownloadStatus) {
+    write!(text, "\n{} · {}%", format_state(download.state()), download.progress_percent())
+        .unwrap();
+    for (arrow, rate) in [
+        ("↓", download.download_rate_bytes_per_second()),
+        ("↑", download.upload_rate_bytes_per_second()),
+    ] {
+        if let Some(bytes) = rate.filter(|n| *n > 0) {
+            write!(text, " · {arrow} {}/s", format_bytes(bytes)).unwrap();
+        }
+    }
+}
+
+pub(super) const fn format_state(state: DownloadState) -> &'static str {
     match state {
         DownloadState::Queued => "queued",
         DownloadState::Downloading => "downloading",
@@ -260,7 +339,9 @@ mod tests {
         assert!(!first.text.contains("B/s"));
         assert!(!first.text.contains("Item 5"));
         assert_eq!(click(&first, "1/5"), View::default());
-        assert!(!first.keyboard.inline_keyboard[1].iter().any(|b| b.text.contains("Prev")));
+        assert!(
+            !first.keyboard.inline_keyboard.last().unwrap().iter().any(|b| b.text.contains("Prev"))
+        );
         let active = click(&first, "Active").render(&downloads);
         assert!(active.text.contains("1. Seed"));
         assert!(!active.text.contains("Item"));
@@ -272,7 +353,9 @@ mod tests {
             page = click(&page, "Next").render(&downloads);
             assert!(page.text.contains(&format!("{}. Item {}", 5 * n + 1, 5 * n)));
         }
-        assert!(!page.keyboard.inline_keyboard[1].iter().any(|b| b.text.contains("Next")));
+        assert!(
+            !page.keyboard.inline_keyboard.last().unwrap().iter().any(|b| b.text.contains("Next"))
+        );
         assert_eq!(click(&page, "5/5").page, 4);
         assert_eq!(click(&page, "Prev").page, 3);
     }

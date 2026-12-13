@@ -16,7 +16,7 @@ use crate::{
         TorrentAction, TorrentAddArgs, TorrentAddedOrDuplicate, TorrentGetField, TorrentRenamePath,
         TorrentSetArgs, Torrents,
     },
-    BodyString, TransError, MAX_RETRIES,
+    TransError, MAX_RETRIES,
 };
 
 pub struct SharableTransClient {
@@ -749,23 +749,15 @@ impl SharableTransClient {
                 .checked_sub(1)
                 .ok_or(TransError::MaxRetriesReached)?;
 
-            debug!("Loaded auth: {:?}", &self.auth);
             let rq = match &self.session_id.read().expect("lock being poisoned").deref() {
                 None => self.rpc_request(),
                 Some(id) => self.rpc_request().header("X-Transmission-Session-Id", id),
             }
             .json(&request);
 
-            debug!(
-                "Request body: {:?}",
-                rq.try_clone()
-                    .expect("Unable to get the request body")
-                    .body_string()?
-            );
-
             let rsp: reqwest::Response = rq.send().await?;
 
-            debug!("Response: {:?}", &rsp);
+            debug!("Transmission HTTP status: {}", rsp.status());
             if matches!(rsp.status(), StatusCode::CONFLICT) {
                 let session_id = rsp
                     .headers()
@@ -775,10 +767,9 @@ impl SharableTransClient {
                 *self.session_id.write().expect("lock being poisoned") =
                     Some(String::from(session_id));
 
-                debug!("Got new session_id: {}. Retrying request.", session_id);
+                debug!("Retrying with a new Transmission session.");
             } else {
                 let rpc_response: RpcResponse<RS> = rsp.json().await?;
-                debug!("Response body: {:#?}", rpc_response);
 
                 return Ok(rpc_response);
             }
