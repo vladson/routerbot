@@ -8,5 +8,14 @@ auth:
   allow_chats: []
   allow_users: []
 
-adapters: {}
-capabilities: {}
+# Forward the Transmission pod's RPC port to localhost before starting.
+adapters:
+  transmission-main:
+    kind: transmission.rpc
+    protocol: json_rpc
+    endpoint: http://127.0.0.1:19091/transmission/rpc
+    username_env: TRANSMISSION_USERNAME
+    password_env: TRANSMISSION_PASSWORD
+
+capabilities:
+  downloads: transmission-main

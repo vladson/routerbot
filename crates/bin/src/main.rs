@@ -51,21 +51,30 @@ fn build_registry(
     if let Some(name) = config.capabilities().downloads() {
         let adapter =
             config.adapters().get(name).context("validated download adapter is missing")?;
-        let AdapterConfig::TransmissionRpc { endpoint, .. } = adapter else {
+        let AdapterConfig::TransmissionRpc { endpoint, protocol, .. } = adapter else {
             bail!("download capability {name} is not a Transmission RPC adapter");
         };
         #[cfg(feature = "transmission")]
         {
-            use routerbot_adapter_transmission::{TransmissionCredentials, TransmissionRpcAdapter};
+            use routerbot_adapter_transmission::{
+                JsonRpcAdapter, TransmissionCredentials, TransmissionRpcAdapter,
+            };
+            use routerbot_config::TransmissionProtocol;
 
             let credentials = secrets.transmission(name).and_then(|values| {
                 values.username().zip(values.password()).map(|(username, password)| {
                     TransmissionCredentials::new(username.expose(), password.expose())
                 })
             });
-            let adapter = TransmissionRpcAdapter::new(endpoint, credentials)
-                .with_context(|| format!("failed to construct Transmission adapter {name}"))?;
-            registry = registry.with_downloads(adapter);
+            let context = || format!("failed to construct Transmission adapter {name}");
+            registry = match protocol {
+                TransmissionProtocol::Legacy => registry.with_downloads(
+                    TransmissionRpcAdapter::new(endpoint, credentials).with_context(context)?,
+                ),
+                TransmissionProtocol::JsonRpc => registry.with_downloads(
+                    JsonRpcAdapter::new(endpoint, credentials).with_context(context)?,
+                ),
+            };
             permissions.extend([
                 Permission::ListDownloads,
                 Permission::AddTorrent,
