@@ -398,8 +398,8 @@ impl fmt::Debug for SecretValue {
     }
 }
 
-fn valid_label(label: &str) -> bool {
-    (1..=63).contains(&label.len())
+fn valid_dns_component(label: &str) -> bool {
+    !label.is_empty()
         && !label.starts_with('-')
         && !label.ends_with('-')
         && label.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
@@ -439,9 +439,10 @@ impl AdapterConfig {
                 }
             }
             Self::KubernetesDlna { namespace, workload_name, .. } => {
-                if !valid_label(namespace)
+                if namespace.len() > 63
+                    || !valid_dns_component(namespace)
                     || workload_name.len() > 253
-                    || !workload_name.split('.').all(valid_label)
+                    || !workload_name.split('.').all(valid_dns_component)
                 {
                     return Err(ConfigError::validation(format!(
                         "adapters.{name} requires a valid namespace and workload name"
@@ -645,6 +646,29 @@ fn is_environment_variable_name(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workload_names_use_the_subdomain_limit_and_namespaces_use_the_label_limit() {
+        let valid = |namespace: &str, workload_name: &str| {
+            AdapterConfig::KubernetesDlna {
+                kubernetes_adapter: "cluster".into(),
+                workload_kind: RolloutKind::Deployment,
+                namespace: namespace.into(),
+                workload_name: workload_name.into(),
+            }
+            .validate("library")
+            .is_ok()
+        };
+        assert!(valid(&"n".repeat(63), &"a".repeat(64)));
+        assert!(valid("example", &"a".repeat(253)));
+        assert!(valid("example", &format!("{}.{}", "a".repeat(200), "b".repeat(52))));
+        assert!(!valid(&"n".repeat(64), "indexer"));
+        assert!(!valid("a.b", "indexer"));
+        assert!(!valid("example", &"a".repeat(254)));
+        for invalid in ["", ".a", "a.", "a..b", "a.-b", "a-.b", "a_B", "a/b"] {
+            assert!(!valid("example", invalid), "{invalid}");
+        }
+    }
 
     const VALID_CONFIG: &str = r"
 bot:
