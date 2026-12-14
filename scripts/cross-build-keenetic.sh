@@ -35,7 +35,9 @@ fi
 
 # Tier 3 musl needs rust-src and the cross image's C startup objects.
 export OPENSSL_STATIC=1
-export RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=no -C relocation-model=static"
+# rustc passes -nodefaultlibs. Link GCC's integer helpers after the native
+# archives so vendored OpenSSL can resolve __ucmpdi2 on 32-bit MIPS.
+export RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=no -C relocation-model=static -C link-arg=-lgcc"
 cross "+${toolchain}" build "${args[@]}"
 file "${binary}" | grep -Eq 'ELF 32-bit LSB.*MIPS.*statically linked'
 cross "+${toolchain}" run "${args[@]}" -- --version | grep -Fx "routerbot ${version}"
