@@ -19,30 +19,34 @@ if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
-export OPENSSL_STATIC=1
-cross build \
-    --locked \
-    --release \
-    --target "${target}" \
-    --no-default-features \
-    --features telegram,transmission,keenetic,dlna-keenetic,json-state \
-    --package routerbot
+cd "${project_root}"
+readonly features="telegram,transmission,keenetic,dlna-keenetic,json-state"
+readonly toolchain="nightly-2026-12-01"
+readonly args=(--locked --release --target "${target}" --no-default-features
+    --features "${features}" --package routerbot -Zbuild-std=std,panic_abort)
 
-file "${binary}" | grep -Eq 'ELF 32-bit LSB.*MIPS.*statically linked'
-cross run \
-    --locked \
-    --release \
-    --target "${target}" \
-    --no-default-features \
-    --features telegram,transmission,keenetic,dlna-keenetic,json-state \
-    --package routerbot \
-    -- \
-    --version | grep -Fx "routerbot ${version}"
-if cargo tree --locked --package routerbot --target "${target}" -i ring 2>/dev/null \
-    | grep -q '^ring '; then
-    echo "The Keenetic target dependency graph must not contain ring." >&2
+# Check the same target and features as the package, and propagate tree failures.
+deps="$(cargo tree --locked --package routerbot --target "${target}" \
+    --no-default-features --features "${features}" --edges normal,build --prefix none)"
+if grep -Eq '^(ring|kube|kube-client|k8s-openapi|routerbot-adapter-kubernetes|routerbot-adapter-dlna-k8s) ' <<<"${deps}"; then
+    echo "The Keenetic build must exclude ring and Kubernetes dependencies." >&2
     exit 1
 fi
+
+# Tier 3 musl needs rust-src and the cross image's C startup objects.
+export OPENSSL_STATIC=1
+# rustc passes -nodefaultlibs. Link GCC's integer helpers after the native
+# archives so vendored OpenSSL can resolve __ucmpdi2 on 32-bit MIPS.
+export RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=no -C relocation-model=static -C link-arg=-lgcc"
+cross "+${toolchain}" build "${args[@]}"
+file "${binary}" | grep -Eq 'ELF 32-bit LSB.*MIPS.*statically linked'
+# Cross 0.2.5 consumes --version even after --. Exercise the exact binary
+# being packaged with the pinned image's runner, without credentials or network.
+image="$(awk -F '"' '/^\[target\./ { selected = ($0 == "[target.mipsel-unknown-linux-musl]") }
+    selected && /^image =/ { print $2; exit }' Cross.toml)"
+docker run --rm --network none --entrypoint /qemu-runner \
+    -v "${binary}:/routerbot:ro" "${image}" mipsel /routerbot --version \
+    | grep -Fx "routerbot ${version}"
 
 readonly stage="$(mktemp -d "${TMPDIR:-/tmp}/routerbot-ipk.XXXXXX")"
 trap 'rm -rf "${stage}"' EXIT
