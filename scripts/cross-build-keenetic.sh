@@ -35,7 +35,7 @@ fi
 
 # Tier 3 musl needs rust-src and the cross image's C startup objects.
 export OPENSSL_STATIC=1
-export RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=no"
+export RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=no -C relocation-model=static"
 cross "+${toolchain}" build "${args[@]}"
 file "${binary}" | grep -Eq 'ELF 32-bit LSB.*MIPS.*statically linked'
 cross "+${toolchain}" run "${args[@]}" -- --version | grep -Fx "routerbot ${version}"
