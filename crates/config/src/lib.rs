@@ -231,6 +231,14 @@ impl AdapterConfigs {
                 return Err(ConfigError::validation("adapter names must not be empty"));
             }
             adapter.validate(name)?;
+            if let AdapterConfig::KubernetesDlna { kubernetes_adapter, .. } = adapter {
+                validate_binding(
+                    self,
+                    &format!("adapters.{name}.kubernetes_adapter"),
+                    Some(kubernetes_adapter),
+                    |a| matches!(a, AdapterConfig::Kubernetes { .. }),
+                )?;
+            }
         }
         Ok(())
     }
@@ -255,6 +263,15 @@ pub enum KubernetesAuth {
     InCluster,
     /// Explicit kubeconfig file.
     Kubeconfig,
+}
+
+/// Supported apps/v1 workload kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum RolloutKind {
+    /// Deployment target.
+    Deployment,
+    /// Stateful target with automatic rolling updates.
+    StatefulSet,
 }
 
 /// Configuration for a concrete adapter instance.
@@ -283,6 +300,18 @@ pub enum AdapterConfig {
         /// Optional environment variable containing the RPC password.
         #[serde(default)]
         password_env: Option<String>,
+    },
+    /// DLNA server that rescans its media library at startup.
+    #[serde(rename = "dlna.kubernetes")]
+    KubernetesDlna {
+        /// Named Kubernetes client.
+        kubernetes_adapter: String,
+        /// Explicit target namespace.
+        namespace: String,
+        /// Controller to restart.
+        workload_kind: RolloutKind,
+        /// Single controller name.
+        workload_name: String,
     },
     /// DLNA service running locally on the Keenetic router.
     #[serde(rename = "keenetic.dlna")]
@@ -365,6 +394,13 @@ impl fmt::Debug for SecretValue {
     }
 }
 
+fn valid_dns_component(label: &str) -> bool {
+    !label.is_empty()
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
 impl AdapterConfig {
     fn validate(&self, name: &str) -> Result<(), ConfigError> {
         match self {
@@ -397,6 +433,18 @@ impl AdapterConfig {
                         "adapters.{name} requires an absolute kubeconfig_path only for kubeconfig authentication"
                     ))),
                 }
+            }
+            Self::KubernetesDlna { namespace, workload_name, .. } => {
+                if namespace.len() > 63
+                    || !valid_dns_component(namespace)
+                    || workload_name.len() > 253
+                    || !workload_name.split('.').all(valid_dns_component)
+                {
+                    return Err(ConfigError::validation(format!(
+                        "adapters.{name} requires a valid namespace and workload name"
+                    )));
+                }
+                Ok(())
             }
             Self::KeeneticDlna => Ok(()),
             Self::KeeneticLocal { ndmc_path } => {
@@ -463,7 +511,7 @@ impl CapabilityBindings {
             matches!(adapter, AdapterConfig::KeeneticLocal { .. })
         })?;
         validate_binding(adapters, "capabilities.media_index", self.media_index(), |adapter| {
-            matches!(adapter, AdapterConfig::KeeneticDlna)
+            matches!(adapter, AdapterConfig::KeeneticDlna | AdapterConfig::KubernetesDlna { .. })
         })?;
         validate_binding(adapters, "capabilities.workload", self.workload(), |adapter| {
             matches!(adapter, AdapterConfig::Kubernetes { .. })
@@ -592,6 +640,29 @@ fn is_environment_variable_name(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workload_names_use_the_subdomain_limit_and_namespaces_use_the_label_limit() {
+        let valid = |namespace: &str, workload_name: &str| {
+            AdapterConfig::KubernetesDlna {
+                kubernetes_adapter: "cluster".into(),
+                workload_kind: RolloutKind::Deployment,
+                namespace: namespace.into(),
+                workload_name: workload_name.into(),
+            }
+            .validate("library")
+            .is_ok()
+        };
+        assert!(valid(&"n".repeat(63), &"a".repeat(64)));
+        assert!(valid("example", &"a".repeat(253)));
+        assert!(valid("example", &format!("{}.{}", "a".repeat(200), "b".repeat(52))));
+        assert!(!valid(&"n".repeat(64), "indexer"));
+        assert!(!valid("a.b", "indexer"));
+        assert!(!valid("example", &"a".repeat(254)));
+        for invalid in ["", ".a", "a.", "a..b", "a.-b", "a-.b", "a_B", "a/b"] {
+            assert!(!valid("example", invalid), "{invalid}");
+        }
+    }
 
     const VALID_CONFIG: &str = r"
 bot:

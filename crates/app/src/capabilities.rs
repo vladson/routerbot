@@ -37,6 +37,11 @@ pub trait DeviceControl: Send + Sync {
 
 /// Media indexing capability.
 pub trait MediaIndexControl: Send + Sync {
+    /// Whether a rescan restarts the media server and can interrupt playback.
+    fn restarts_server(&self) -> bool {
+        false
+    }
+
     /// Triggers media indexing.
     fn rescan(&self) -> BoxFuture<'_, Result<MediaRescanResult, AppError>>;
 }

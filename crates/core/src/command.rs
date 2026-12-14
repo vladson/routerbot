@@ -57,11 +57,10 @@ impl BotCommand {
             Self::Help | Self::ShowStatus | Self::ListDownloads => ActionRisk::ReadOnly,
             Self::AddTorrent { .. }
             | Self::StopDownload { .. }
-            | Self::RemoveDownload { delete_data: false, .. }
-            | Self::RescanMedia => ActionRisk::Mutating,
-            Self::RemoveDownload { delete_data: true, .. } | Self::RebootDevice => {
-                ActionRisk::Dangerous
-            }
+            | Self::RemoveDownload { delete_data: false, .. } => ActionRisk::Mutating,
+            Self::RescanMedia
+            | Self::RemoveDownload { delete_data: true, .. }
+            | Self::RebootDevice => ActionRisk::Dangerous,
         }
     }
 }
@@ -115,7 +114,7 @@ mod tests {
                 BotCommand::RemoveDownload { id: sample_download_id(), delete_data: true },
                 ActionRisk::Dangerous,
             ),
-            (BotCommand::RescanMedia, ActionRisk::Mutating),
+            (BotCommand::RescanMedia, ActionRisk::Dangerous),
             (BotCommand::RebootDevice, ActionRisk::Dangerous),
         ];
 

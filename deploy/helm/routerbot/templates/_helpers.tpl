@@ -19,6 +19,11 @@ securityContext:
 resources:
   {{- toYaml .Values.resources | nindent 2 }}
 volumeMounts:
+  {{- if and (not .init) (ne .Values.workloadAccess.mode "disabled") }}
+  - name: api-credentials
+    mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+    readOnly: true
+  {{- end }}
   - name: config
     mountPath: /etc/routerbot
     readOnly: true

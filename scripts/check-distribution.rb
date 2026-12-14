@@ -73,4 +73,30 @@ validate_config(config.fetch("data").fetch("config.yaml"))
 container = deployment.dig("spec", "template", "spec", "containers", 0)
 raise unless container.fetch("env").all? { |e| e.dig("valueFrom", "secretKeyRef", "key") }
 raise unless container.fetch("env").size == 3
+raise if pod.fetch("volumes").any? { |v| v.key?("projected") }
+options = ["-n", "example", "-f", "examples/helm-dlna.yaml"]
+{"Deployment" => "deployments", "StatefulSet" => "statefulsets"}.each do |kind, plural|
+  docs = render(chart, *options, "--set", "config.adapters.library.workload_kind=#{kind}")
+  by_kind = docs.to_h { |resource| [resource.fetch("kind"), resource] }
+  validate_config(by_kind.fetch("ConfigMap").fetch("data").fetch("config.yaml"))
+  raise unless by_kind.fetch("Role").fetch("rules") == [
+    {"apiGroups" => ["apps"], "resources" => [plural],
+     "resourceNames" => ["example-indexer"], "verbs" => ["get", "patch"]}
+  ]
+  raise unless by_kind.fetch("RoleBinding").dig("subjects", 0, "namespace") == "example"
+  managed = by_kind.fetch("Deployment").dig("spec", "template", "spec")
+  raise unless managed["serviceAccountName"] == by_kind.fetch("ServiceAccount").dig("metadata", "name")
+  raise unless managed.fetch("containers").first["volumeMounts"].any? { |v| v["name"] == "api-credentials" }
+  raise unless managed.fetch("initContainers").first["volumeMounts"].none? { |v| v["name"] == "api-credentials" }
+end
+
+external = render(chart, "--set", "workloadAccess.mode=external,workloadAccess.serviceAccountName=external,existingSecret=private")
+raise unless external.size == 1 && external.first.dig("spec", "template", "spec", "serviceAccountName") == "external"
+private_config = render(chart, "--set", "workloadAccess.mode=managed,existingSecret=private,workloadAccess.workloadKind=Deployment,workloadAccess.workloadName=indexer")
+raise unless private_config.find { |doc| doc["kind"] == "Role" }.dig("rules",0,"resourceNames") == ["indexer"]
+["config.adapters.library.namespace=other", "config.adapters.library.workload_kind=Pod",
+ "workloadAccess.mode=external", "workloadAccess.mode=invalid", "existingConfigMap=private"].each do |bad|
+  _, _, status = Open3.capture3("helm", "template", "smoke", chart, *options, "--set", bad)
+  raise "unexpectedly accepted #{bad}" if status.success?
+end
 puts "Chart and configuration checks passed."

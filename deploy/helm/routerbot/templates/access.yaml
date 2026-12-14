@@ -1,0 +1,58 @@
+{{- $access := .Values.workloadAccess -}}
+{{- if not (has $access.mode (list "disabled" "managed" "external")) }}
+{{- fail "workloadAccess.mode must be disabled, managed or external" }}
+{{- end }}
+{{- if eq $access.mode "managed" }}
+{{- $kind := $access.workloadKind }}
+{{- $name := $access.workloadName }}
+{{- if not (or .Values.existingConfigMap .Values.existingSecret) }}
+  {{- $config := .Values.config }}
+  {{- $binding := required "managed access requires config.capabilities.media_index" (get ($config.capabilities | default dict) "media_index") }}
+  {{- $adapter := required "missing media_index adapter" (get ($config.adapters | default dict) $binding) }}
+  {{- if or (ne $adapter.kind "dlna.kubernetes") (ne $adapter.namespace .Release.Namespace) }}
+    {{- fail "managed access requires a dlna.kubernetes target in the release namespace" }}
+  {{- end }}
+  {{- $kind = $adapter.workload_kind }}
+  {{- $name = $adapter.workload_name }}
+{{- end }}
+{{- if not (has $kind (list "Deployment" "StatefulSet")) }}
+  {{- fail "managed access requires Deployment or StatefulSet" }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" ($name | default "")) }}
+  {{- fail "managed access requires one concrete workload name" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "routerbot.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "routerbot.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: [{{ ternary "deployments" "statefulsets" (eq $kind "Deployment") | quote }}]
+    resourceNames: [{{ $name | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "routerbot.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}
+    namespace: {{ .Release.Namespace | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}
+{{- end }}

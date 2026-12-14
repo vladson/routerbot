@@ -1,0 +1,16 @@
+# Install into the example namespace or replace it with the release namespace.
+workloadAccess:
+  mode: managed
+config:
+  adapters:
+    cluster:
+      kind: kubernetes
+      authentication: in_cluster
+    library:
+      kind: dlna.kubernetes
+      kubernetes_adapter: cluster
+      namespace: example
+      workload_kind: StatefulSet
+      workload_name: example-indexer
+  capabilities:
+    media_index: library

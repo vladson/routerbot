@@ -18,7 +18,9 @@ The current configuration boundary validates the top-level deployment shape:
   and defaults to `/bin/ndmc`.
 - `capabilities.downloads` must reference a `transmission.rpc` adapter.
 - `capabilities.device` must reference a `keenetic.local` adapter.
-- `capabilities.media_index` must reference a `keenetic.dlna` adapter.
+- `capabilities.media_index` accepts `keenetic.dlna` or `dlna.kubernetes`. Enable one target per bot.
+  The corresponding adapter must be compiled into the binary or startup fails.
+  See [Kubernetes media refresh](kubernetes.md#dlna-media-refresh).
 - Environment-variable references are validated at parse time and resolved separately
   at runtime. Resolved values use redacted debug output.
 

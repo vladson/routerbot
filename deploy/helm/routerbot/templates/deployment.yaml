@@ -24,6 +24,11 @@ spec:
       {{- end }}
     spec:
       automountServiceAccountToken: false
+      {{- if eq .Values.workloadAccess.mode "managed" }}
+      serviceAccountName: {{ .Release.Name }}
+      {{- else if eq .Values.workloadAccess.mode "external" }}
+      serviceAccountName: {{ required "external mode requires workloadAccess.serviceAccountName" .Values.workloadAccess.serviceAccountName | quote }}
+      {{- end }}
       enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
@@ -38,12 +43,30 @@ spec:
       initContainers:
         - name: check-config
           args: ["--config", "/etc/routerbot/config.yaml", "--check-config"]
-          {{- include "routerbot.container" . | nindent 10 }}
+          {{- include "routerbot.container" (dict "Values" .Values "Chart" .Chart "init" true) | nindent 10 }}
       containers:
         - name: routerbot
           args: ["--config", "/etc/routerbot/config.yaml"]
           {{- include "routerbot.container" . | nindent 10 }}
       volumes:
+        {{- if ne .Values.workloadAccess.mode "disabled" }}
+        - name: api-credentials
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        {{- end }}
         - name: config
           {{- if .Values.existingSecret }}
           secret:

@@ -76,3 +76,35 @@ capabilities: {workload: cluster}";
         assert!(!check_yaml(&base.replace("in_cluster", auth)).status.success());
     }
 }
+
+#[test]
+fn dlna_workload_requires_valid_target_and_compiled_feature() {
+    let config="bot: {kind: telegram, mode: long_polling, token_env: ROUTERBOT_TELEGRAM_TOKEN}
+adapters:
+  cluster: {kind: kubernetes, authentication: in_cluster}
+  media: {kind: dlna.kubernetes, kubernetes_adapter: cluster, namespace: example, workload_kind: Deployment, workload_name: indexer}
+capabilities: {media_index: media}";
+    for kind in ["Deployment", "StatefulSet"] {
+        let output = check_yaml(&config.replace("Deployment", kind));
+        assert_eq!(
+            output.status.success(),
+            cfg!(feature = "dlna-k8s"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if !cfg!(feature = "dlna-k8s") {
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("requires the dlna-k8s feature")
+            );
+        }
+    }
+    for (from, to) in [
+        ("adapter: cluster", "adapter: media"),
+        ("adapter: cluster", "adapter: missing"),
+        ("Deployment", "Pod"),
+        ("indexer", "../other"),
+        ("namespace: example", "namespace: '*'"),
+    ] {
+        assert!(!check_yaml(&config.replace(from, to)).status.success());
+    }
+}

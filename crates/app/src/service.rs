@@ -87,6 +87,12 @@ impl CommandService {
         self.authz.grants(permission)
     }
 
+    /// Whether to warn the caller about playback interruption before rescanning.
+    #[must_use]
+    pub fn rescan_restarts_server(&self) -> bool {
+        self.registry.media_index().is_ok_and(|index| index.restarts_server())
+    }
+
     fn help(&self) -> CommandResponse {
         let mut available = vec![Permission::ViewHelp, Permission::ViewStatus];
         if self.registry.downloads().is_ok() {

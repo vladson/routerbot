@@ -102,7 +102,8 @@ fn build_registry(
     }
 
     if let Some(name) = config.capabilities().media_index() {
-        bail!("media index adapter {name} is not supported by this runtime yet");
+        registry = bind_media(config, name, &registry)?;
+        permissions.push(Permission::RescanMedia);
     }
     if let Some(name) = config.capabilities().workload() {
         #[cfg(feature = "kubernetes")]
@@ -114,6 +115,44 @@ fn build_registry(
     }
 
     Ok((registry, permissions))
+}
+
+#[cfg_attr(not(feature = "dlna-k8s"), allow(unused_variables))]
+fn bind_media(
+    config: &RouterbotConfig,
+    name: &str,
+    registry: &CapabilityRegistry,
+) -> Result<CapabilityRegistry> {
+    match config.adapters().get(name) {
+        #[cfg(feature = "dlna-k8s")]
+        Some(AdapterConfig::KubernetesDlna {
+            kubernetes_adapter,
+            namespace,
+            workload_kind,
+            workload_name,
+        }) => {
+            use routerbot_config::RolloutKind;
+            use routerbot_core::{WorkloadKind, WorkloadTarget};
+            let kind = match workload_kind {
+                RolloutKind::Deployment => WorkloadKind::Deployment,
+                RolloutKind::StatefulSet => WorkloadKind::StatefulSet,
+            };
+            let target = WorkloadTarget::new(kind, Some(namespace.clone()), workload_name)?;
+            let adapter = routerbot_adapter_dlna_k8s::RolloutIndex::new(
+                cluster(config, kubernetes_adapter)?,
+                target,
+            );
+            Ok(registry.clone().with_media_index(adapter))
+        }
+        #[cfg(not(feature = "dlna-k8s"))]
+        Some(AdapterConfig::KubernetesDlna { .. }) => {
+            bail!("media index {name} requires the dlna-k8s feature")
+        }
+        Some(AdapterConfig::KeeneticDlna) => {
+            bail!("media index {name} requires the dlna-keenetic feature")
+        }
+        _ => bail!("invalid media index adapter {name}"),
+    }
 }
 
 #[cfg(feature = "kubernetes")]
