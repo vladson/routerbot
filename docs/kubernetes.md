@@ -150,3 +150,16 @@ inside pods.
 
 Kubernetes credentials should be least-privilege and scoped to the required namespace
 and workload operations.
+
+The `kubernetes` Cargo feature enables the workload adapter. Bind
+`capabilities.workload` to an adapter of kind `kubernetes`. Choose
+`authentication: in_cluster` for projected credentials or `authentication: kubeconfig`
+with an absolute `kubeconfig_path` to use the current context of a trusted file.
+Only use operator-controlled files because kubeconfig can specify credential
+helpers. Configuration checking validates the binding offline. The first request
+loads the selected credentials without falling back to the workstation context.
+
+Grant only `get` and `patch` on the named apps/v1 workload in its namespace.
+Kubernetes RBAC cannot limit patch access to one annotation. Treat access to
+this workload as privileged. The client checks readiness and rollout strategy
+then uses the observed resource version to reject concurrent changes.

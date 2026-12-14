@@ -7,6 +7,8 @@ use crate::DomainError;
 pub enum WorkloadKind {
     /// A Kubernetes-style Deployment.
     Deployment,
+    /// A Kubernetes `StatefulSet`.
+    StatefulSet,
 }
 
 /// A configured workload target.

@@ -106,6 +106,7 @@ fn format_duration(duration: std::time::Duration) -> String {
 
 pub(crate) fn format_app_error(error: &AppError) -> &'static str {
     match error {
+        AppError::WorkloadRejected { reason } => reason,
         AppError::Unauthorized { .. } => "Access denied.",
         AppError::MissingCapability { .. } => "This command is not available.",
         AppError::CapabilityFailed { .. } => "Command failed. Check Routerbot logs.",
