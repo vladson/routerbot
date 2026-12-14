@@ -40,7 +40,13 @@ export OPENSSL_STATIC=1
 export RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=no -C relocation-model=static -C link-arg=-lgcc"
 cross "+${toolchain}" build "${args[@]}"
 file "${binary}" | grep -Eq 'ELF 32-bit LSB.*MIPS.*statically linked'
-cross "+${toolchain}" run "${args[@]}" -- --version | grep -Fx "routerbot ${version}"
+# Cross 0.2.5 consumes --version even after --. Exercise the exact binary
+# being packaged with the pinned image's runner, without credentials or network.
+image="$(awk -F '"' '/^\[target\./ { selected = ($0 == "[target.mipsel-unknown-linux-musl]") }
+    selected && /^image =/ { print $2; exit }' Cross.toml)"
+docker run --rm --network none --entrypoint /qemu-runner \
+    -v "${binary}:/routerbot:ro" "${image}" mipsel /routerbot --version \
+    | grep -Fx "routerbot ${version}"
 
 readonly stage="$(mktemp -d "${TMPDIR:-/tmp}/routerbot-ipk.XXXXXX")"
 trap 'rm -rf "${stage}"' EXIT
