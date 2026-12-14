@@ -117,7 +117,7 @@ fn build_registry(
     Ok((registry, permissions))
 }
 
-#[cfg_attr(not(feature = "dlna-k8s"), allow(unused_variables))]
+#[cfg_attr(not(any(feature = "dlna-k8s", feature = "dlna-keenetic")), allow(unused_variables))]
 fn bind_media(
     config: &RouterbotConfig,
     name: &str,
@@ -148,7 +148,12 @@ fn bind_media(
         Some(AdapterConfig::KubernetesDlna { .. }) => {
             bail!("media index {name} requires the dlna-k8s feature")
         }
-        Some(AdapterConfig::KeeneticDlna) => {
+        #[cfg(feature = "dlna-keenetic")]
+        Some(AdapterConfig::KeeneticDlna { ndmc_path }) => Ok(registry
+            .clone()
+            .with_media_index(routerbot_adapter_keenetic::KeeneticLocalAdapter::new(ndmc_path))),
+        #[cfg(not(feature = "dlna-keenetic"))]
+        Some(AdapterConfig::KeeneticDlna { .. }) => {
             bail!("media index {name} requires the dlna-keenetic feature")
         }
         _ => bail!("invalid media index adapter {name}"),

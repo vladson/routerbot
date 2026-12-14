@@ -2,7 +2,13 @@
 
 use std::{path::PathBuf, process::Stdio, time::Duration};
 
-use routerbot_app::{AppError, BoxFuture, Capability, DeviceControl};
+#[cfg(feature = "device")]
+use routerbot_app::DeviceControl;
+#[cfg(feature = "dlna")]
+use routerbot_app::MediaIndexControl;
+use routerbot_app::{AppError, BoxFuture, Capability};
+#[cfg(feature = "dlna")]
+use routerbot_core::MediaRescanResult;
 use tokio::{process::Command, time::timeout};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,6 +28,10 @@ impl KeeneticLocalAdapter {
     }
 
     async fn execute(&self, command: &'static str) -> Result<String, AppError> {
+        self.run(command, COMMAND_TIMEOUT).await
+    }
+
+    async fn run(&self, command: &'static str, limit: Duration) -> Result<String, AppError> {
         let child = Command::new(&self.ndmc_path)
             .arg("-c")
             .arg(command)
@@ -32,10 +42,17 @@ impl KeeneticLocalAdapter {
             .spawn()
             .map_err(|error| capability_error(format!("failed to start ndmc: {error}")))?;
 
-        let output = timeout(COMMAND_TIMEOUT, child.wait_with_output())
+        let output = timeout(limit, child.wait_with_output())
             .await
             .map_err(|_| capability_error("ndmc command timed out"))?
             .map_err(|error| capability_error(format!("failed to wait for ndmc: {error}")))?;
+        if command == "dlna rescan"
+            && [&output.stdout, &output.stderr]
+                .iter()
+                .any(|stream| stream.windows(6).any(|part| part.eq_ignore_ascii_case(b"error[")))
+        {
+            return Err(capability_error("ndmc reported a DLNA error"));
+        }
         if !output.status.success() {
             let diagnostic = diagnostic(&output.stderr, &output.stdout);
             let suffix =
@@ -53,6 +70,24 @@ impl Default for KeeneticLocalAdapter {
     }
 }
 
+#[cfg(feature = "dlna")]
+impl MediaIndexControl for KeeneticLocalAdapter {
+    fn rescan(&self) -> BoxFuture<'_, Result<MediaRescanResult, AppError>> {
+        Box::pin(async move {
+            // Keep router output out of Telegram and logs, including CLI diagnostics.
+            let failure = || AppError::CapabilityFailed {
+                capability: Capability::MediaIndex,
+                message: "Router DLNA request failed. Check ndmc and the DLNA service.".to_owned(),
+            };
+            self.execute("dlna rescan").await.map_err(|_| failure())?;
+            Ok(MediaRescanResult::triggered(
+                "The router command exited successfully. Check the library in your DLNA client.",
+            ))
+        })
+    }
+}
+
+#[cfg(feature = "device")]
 impl DeviceControl for KeeneticLocalAdapter {
     fn reboot(&self) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
@@ -69,6 +104,7 @@ impl DeviceControl for KeeneticLocalAdapter {
     }
 }
 
+#[cfg(feature = "device")]
 fn parse_uptime(output: &str) -> Result<Duration, AppError> {
     let value = output.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
@@ -91,7 +127,7 @@ fn capability_error(message: impl Into<String>) -> AppError {
     AppError::CapabilityFailed { capability: Capability::Device, message: message.into() }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "device"))]
 mod tests {
     use super::*;
 
@@ -109,5 +145,20 @@ mod tests {
     #[test]
     fn rejects_invalid_uptime() {
         assert!(parse_uptime("uptime: unknown").is_err());
+    }
+}
+
+#[cfg(all(test, feature = "dlna"))]
+mod dlna_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn timeout_kills_a_stalled_command() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ndmc-stalled");
+        let error = KeeneticLocalAdapter::new(path)
+            .run("dlna rescan", Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("timed out"));
     }
 }

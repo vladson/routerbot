@@ -25,7 +25,7 @@ cross build \
     --release \
     --target "${target}" \
     --no-default-features \
-    --features telegram,transmission,keenetic,json-state \
+    --features telegram,transmission,keenetic,dlna-keenetic,json-state \
     --package routerbot
 
 file "${binary}" | grep -Eq 'ELF 32-bit LSB.*MIPS.*statically linked'
@@ -34,7 +34,7 @@ cross run \
     --release \
     --target "${target}" \
     --no-default-features \
-    --features telegram,transmission,keenetic,json-state \
+    --features telegram,transmission,keenetic,dlna-keenetic,json-state \
     --package routerbot \
     -- \
     --version | grep -Fx "routerbot ${version}"

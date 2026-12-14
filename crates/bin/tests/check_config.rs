@@ -108,3 +108,24 @@ capabilities: {media_index: media}";
         assert!(!check_yaml(&config.replace(from, to)).status.success());
     }
 }
+
+#[test]
+fn native_dlna_does_not_require_device_access() {
+    let base = "bot: {kind: telegram, mode: long_polling, token_env: ROUTERBOT_TELEGRAM_TOKEN}
+adapters:
+  library: {kind: keenetic.dlna}
+capabilities: {media_index: library}";
+    assert_eq!(check_yaml(base).status.success(), cfg!(feature = "dlna-keenetic"));
+    assert!(
+        !check_yaml(&base.replace("keenetic.dlna", "keenetic.dlna, ndmc_path: relative"))
+            .status
+            .success()
+    );
+    let with_device = base
+        .replace("  library:", "  router: {kind: keenetic.local}\n  library:")
+        .replace("media_index: library", "media_index: library, device: router");
+    assert_eq!(
+        check_yaml(&with_device).status.success(),
+        cfg!(all(feature = "dlna-keenetic", feature = "keenetic"))
+    );
+}
