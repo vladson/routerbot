@@ -212,7 +212,7 @@ mod tests {
             "Routerbot is running.\nDevice uptime unavailable.\n\n📦 Downloads · 21\n1 seeding\n20 completed"
         );
         let response = CommandResponse::Status {
-            device_uptime: StatusReading::Available(std::time::Duration::from_secs(60)),
+            device_uptime: StatusReading::Available(std::time::Duration::from_mins(1)),
             downloads: StatusReading::Unavailable,
         };
         assert_eq!(

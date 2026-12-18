@@ -3,6 +3,9 @@ bot:
   kind: telegram
   token_env: ROUTERBOT_TELEGRAM_TOKEN
   mode: long_polling
+  # Optional Telegram socket bindings. Replace both examples with local values.
+  # bind_address: 192.0.2.10
+  # bind_interface: wg0
 
 auth:
   allow_chats: []

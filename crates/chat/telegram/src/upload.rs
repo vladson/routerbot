@@ -65,13 +65,18 @@ mod tests {
         for size in [bytes.len(), bytes.len() + 1, bytes.len() - 1] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
-            let bot = Bot::new("test").set_api_url(url.parse().unwrap());
+            let source = if cfg!(target_os = "linux") { "127.0.0.2" } else { "127.0.0.1" };
+            let source = source.parse::<std::net::IpAddr>().unwrap();
+            let bot = crate::runtime::build_bot("test", Some(source), None)
+                .unwrap()
+                .set_api_url(url.parse().unwrap());
             let server = thread::spawn(move || {
                 let metadata = format!(
                     r#"{{"ok":true,"result":{{"file_id":"test","file_unique_id":"unique","file_size":{size},"file_path":"documents/file.torrent"}}}}"#
                 );
                 for body in [metadata.as_bytes(), bytes.as_slice()] {
-                    let (mut connection, _) = listener.accept().unwrap();
+                    let (mut connection, peer) = listener.accept().unwrap();
+                    assert_eq!(peer.ip(), source);
                     let mut request = BufReader::new(&mut connection);
                     let mut length = 0;
                     loop {

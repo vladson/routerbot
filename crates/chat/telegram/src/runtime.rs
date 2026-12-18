@@ -2,6 +2,7 @@
 
 use std::{
     error::Error,
+    net::IpAddr,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -50,8 +51,32 @@ impl TelegramAdapter {
         command_service: CommandService,
         access_policy: TelegramAccessPolicy,
     ) -> Self {
+        Self::from_bot(Bot::new(token), command_service, access_policy)
+    }
+
+    /// Creates a Telegram adapter with optional outbound socket bindings.
+    ///
+    /// # Errors
+    /// Returns an error if the HTTP client cannot be built or the platform
+    /// does not support interface binding. Socket binding occurs at connect time.
+    pub fn with_binding(
+        token: impl Into<String>,
+        command_service: CommandService,
+        access_policy: TelegramAccessPolicy,
+        address: Option<IpAddr>,
+        interface: Option<&str>,
+    ) -> Result<Self, Box<dyn Error + Send + Sync>> {
+        let bot = build_bot(token, address, interface)?;
+        Ok(Self::from_bot(bot, command_service, access_policy))
+    }
+
+    fn from_bot(
+        bot: Bot,
+        command_service: CommandService,
+        access_policy: TelegramAccessPolicy,
+    ) -> Self {
         Self {
-            bot: Bot::new(token),
+            bot,
             state: Arc::new(RuntimeState {
                 command_service,
                 access_policy,
@@ -67,6 +92,27 @@ impl TelegramAdapter {
             .build();
         dispatcher.dispatch().await;
     }
+}
+
+pub(super) fn build_bot(
+    token: impl Into<String>,
+    address: Option<IpAddr>,
+    interface: Option<&str>,
+) -> Result<Bot, HandlerError> {
+    let builder = teloxide::net::default_reqwest_settings().local_address(address);
+    let builder = if let Some(name) = interface {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            builder.interface(name)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            return Err(format!("cannot bind Telegram to {name} on this platform").into());
+        }
+    } else {
+        builder
+    };
+    Ok(Bot::with_client(token, builder.build()?))
 }
 
 struct RuntimeState {
@@ -552,6 +598,22 @@ async fn clear_keyboard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn unavailable_binding_never_retries_on_default_route() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        for (address, interface) in
+            [(Some("192.0.2.123".parse().unwrap()), None), (None, Some("rb-missing0"))]
+        {
+            let bot =
+                build_bot("test", address, interface).unwrap().set_api_url(url.parse().unwrap());
+            assert!(bot.get_me().await.is_err());
+            assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        }
+    }
 
     #[test]
     fn download_callbacks_require_access_and_only_accept_view_parameters() {

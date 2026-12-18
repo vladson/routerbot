@@ -194,9 +194,17 @@ async fn run_telegram(
         config.auth().allow_users().iter().copied(),
     );
     let service = CommandService::new(registry, AuthzService::allow_permissions(permissions));
-    TelegramAdapter::new(secrets.bot_token().expose(), service, access_policy)
-        .run_long_polling()
-        .await;
+    TelegramAdapter::with_binding(
+        secrets.bot_token().expose(),
+        service,
+        access_policy,
+        config.bot().bind_address(),
+        config.bot().bind_interface(),
+    )
+    .map_err(anyhow::Error::from_boxed)
+    .context("failed to configure Telegram HTTP client")?
+    .run_long_polling()
+    .await;
     Ok(())
 }
 
