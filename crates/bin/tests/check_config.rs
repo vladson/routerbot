@@ -129,3 +129,14 @@ capabilities: {media_index: library}";
         cfg!(all(feature = "dlna-keenetic", feature = "keenetic"))
     );
 }
+
+#[cfg(all(feature = "keenetic", feature = "transmission"))]
+#[test]
+fn validates_telegram_bindings_without_requiring_a_live_interface() {
+    let yaml = std::fs::read_to_string(packaged_config())
+        .unwrap()
+        .replace("# bind_address:", "bind_address:")
+        .replace("# bind_interface:", "bind_interface:");
+    assert!(check_yaml(&yaml).status.success());
+    assert!(!check_yaml(&yaml.replace("192.0.2.10", "bad-address")).status.success());
+}

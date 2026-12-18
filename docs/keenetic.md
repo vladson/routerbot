@@ -60,6 +60,59 @@ router privileges. The package marks `config.yaml` as a conffile, so `opkg` pres
 local edits during upgrades. The secret environment file is created by the operator
 and is never owned or overwritten by the package.
 
+## Optional Telegram VPN binding
+
+Use the Linux tunnel name and its local IP from `ip addr`. The Keenetic
+connection label can differ from the Linux name. Check the source rule and
+the default route in the table it selects. These example values are synthetic.
+
+```sh
+ip addr
+ip rule show
+ip route show table all
+ip route get 203.0.113.20 from 192.0.2.10
+```
+
+For the last command, substitute a current IPv4 address of `api.telegram.org`
+and the local tunnel address. Look for the tunnel device in the result.
+Add either or both fields to the existing `bot` mapping in
+`/opt/etc/routerbot/config.yaml`. Omit the prefix length.
+
+```yaml
+bot:
+  kind: telegram
+  token_env: ROUTERBOT_TELEGRAM_TOKEN
+  mode: long_polling
+  bind_address: 192.0.2.10
+  bind_interface: wg0
+```
+
+- `bind_address` chooses the source IP. An IPv4 address selects IPv4 for
+  Telegram hostname connections. An address alone can still use the WAN
+  if a source routing rule disappears while the address remains assigned.
+- `bind_interface` pins sockets to the named interface on Linux and macOS.
+  Use both settings to constrain egress even if the routing table changes.
+  Linux may require privileges to bind the device. Missing devices or
+  addresses can cause connection failures at startup or during polling.
+  Routerbot never retries with the bindings removed.
+
+The shared Telegram client handles polling, replies, callbacks and file
+downloads. System DNS, Transmission and local router commands keep their
+existing configuration. No firewall rules or routing tables are modified.
+
+Validate as above, then run `/opt/etc/init.d/S99routerbot restart`.
+`--check-config` checks syntax offline. To verify actual routing, use
+`tcpdump -ni wg0 'tcp port 443'` if available and compare with a capture on
+the WAN device filtered to the same Telegram IPs. Send `/status`, open
+`/downloads` and tap a button. Confirm that Telegram connections use the
+tunnel and that uptime and local downloads still work.
+
+During a controlled outage with independent router access, disconnect the
+tunnel and confirm that Telegram requests stop without direct WAN connections.
+Reconnect, recheck the address and repeat the tests. Update the binding if
+the address changed and restart the service if necessary. To restore default
+routing, remove both fields and restart.
+
 ## Device Commands
 
 `/status` invokes `/bin/ndmc -c "show system"` and reports the numeric router uptime.

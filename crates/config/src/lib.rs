@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     fmt, fs,
     hash::Hash,
+    net::IpAddr,
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -128,6 +129,8 @@ pub struct BotConfig {
     kind: BotKind,
     token_env: String,
     mode: BotMode,
+    bind_address: Option<IpAddr>,
+    bind_interface: Option<String>,
 }
 
 impl BotConfig {
@@ -143,6 +146,18 @@ impl BotConfig {
         &self.token_env
     }
 
+    /// Source IP for outbound Telegram connections.
+    #[must_use]
+    pub const fn bind_address(&self) -> Option<IpAddr> {
+        self.bind_address
+    }
+
+    /// Operating system interface for outbound Telegram connections.
+    #[must_use]
+    pub fn bind_interface(&self) -> Option<&str> {
+        self.bind_interface.as_deref()
+    }
+
     /// Returns the configured bot runtime mode.
     #[must_use]
     pub const fn mode(&self) -> BotMode {
@@ -150,6 +165,22 @@ impl BotConfig {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
+        if self.bind_address.is_some_and(|ip| ip.is_unspecified() || ip.is_multicast()) {
+            return Err(ConfigError::validation(
+                "bot.bind_address must be a specific local IP address",
+            ));
+        }
+        if let Some(name) = self.bind_interface()
+            && (name.is_empty()
+                || name.len() > 15
+                || matches!(name, "." | "..")
+                || name.contains(['/', ':', '\0'])
+                || name.contains(char::is_whitespace))
+        {
+            return Err(ConfigError::validation(
+                "bot.bind_interface must be a valid network interface name",
+            ));
+        }
         if self.token_env.trim().is_empty() {
             return Err(ConfigError::validation("bot.token_env must not be empty"));
         }
@@ -701,9 +732,36 @@ capabilities:
     }
 
     #[test]
+    fn telegram_bindings_are_optional_and_validated() {
+        let parse = |fields: &str| {
+            RouterbotConfig::from_str(
+                &VALID_CONFIG
+                    .replace("mode: long_polling", &format!("mode: long_polling\n  {fields}")),
+            )
+        };
+        let config = parse("bind_address: 192.0.2.10\n  bind_interface: wg0").unwrap();
+        assert_eq!(config.bot().bind_address(), Some("192.0.2.10".parse().unwrap()));
+        assert_eq!(config.bot().bind_interface(), Some("wg0"));
+        assert!(parse("bind_address: '2001:db8::1'").is_ok());
+        assert!(parse("bind_interface: wg0").is_ok());
+        for fields in [
+            "bind_address: 192.0.2.10/32",
+            "bind_address: 0.0.0.0",
+            "bind_address: '::'",
+            "bind_interface: ''",
+            "bind_interface: 'wg 0'",
+            "bind_interface: abcdefghijklmnop",
+        ] {
+            assert!(parse(fields).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
     fn valid_config_parses() {
         let config = RouterbotConfig::from_str(VALID_CONFIG).expect("config should be valid");
 
+        assert_eq!(config.bot().bind_address(), None);
+        assert_eq!(config.bot().bind_interface(), None);
         assert_eq!(config.bot().kind(), BotKind::Telegram);
         assert_eq!(config.bot().mode(), BotMode::LongPolling);
         assert_eq!(config.bot().token_env(), "ROUTERBOT_TELEGRAM_TOKEN");
