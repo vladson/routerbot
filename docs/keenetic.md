@@ -36,7 +36,7 @@ Copy the package to the router and install it without automatically starting the
 service:
 
 ```sh
-/opt/bin/opkg install ./routerbot_0.1.0_mipsel-3.4_kn.ipk
+/opt/bin/opkg install ./routerbot_0.4.0_mipsel-3.4_kn.ipk
 cp /opt/etc/routerbot/routerbot.env.example /opt/etc/routerbot/routerbot.env
 chmod 600 /opt/etc/routerbot/routerbot.env
 ```
