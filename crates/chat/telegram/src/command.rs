@@ -15,8 +15,13 @@ const RESCAN_USAGE: &str = "Usage: /rescan";
 const REBOOT_USAGE: &str = "Usage: /reboot";
 
 /// A parsed Telegram command before conversion to the core command model.
+///
+/// The menu adds [`Self::Start`] for `/start`, previously parsed as [`Self::Help`].
+/// Exhaustive matches must handle both variants. Both normalize to [`BotCommand::Help`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TelegramCommand {
+    /// Open the menu using the same permissions as help.
+    Start,
     /// Show command help.
     Help,
     /// Show Routerbot status.
@@ -79,7 +84,8 @@ impl TelegramCommand {
 
         let arguments = arguments.trim();
         match name.to_ascii_lowercase().as_str() {
-            "start" | "help" => no_arguments(arguments, Self::Help, HELP_USAGE),
+            "start" => no_arguments(arguments, Self::Start, "Usage: /start"),
+            "help" => no_arguments(arguments, Self::Help, HELP_USAGE),
             "status" => no_arguments(arguments, Self::Status, STATUS_USAGE),
             "downloads" => no_arguments(arguments, Self::Downloads, DOWNLOADS_USAGE),
             "add" => one_argument(arguments, ADD_USAGE).map(|value| Some(Self::Add(value))),
@@ -102,7 +108,7 @@ impl TelegramCommand {
     /// is invalid.
     pub fn into_bot_command(self) -> Result<BotCommand, TelegramCommandParseError> {
         match self {
-            Self::Help => Ok(BotCommand::Help),
+            Self::Start | Self::Help => Ok(BotCommand::Help),
             Self::Status => Ok(BotCommand::ShowStatus),
             Self::Downloads | Self::SelectStop | Self::SelectRemove { .. } => {
                 Ok(BotCommand::ListDownloads)
@@ -210,7 +216,7 @@ mod tests {
     #[test]
     fn parses_supported_commands() {
         let cases = [
-            ("/start", TelegramCommand::Help),
+            ("/start", TelegramCommand::Start),
             ("/help@RouterBot", TelegramCommand::Help),
             ("/status", TelegramCommand::Status),
             ("/downloads", TelegramCommand::Downloads),

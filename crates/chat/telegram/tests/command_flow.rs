@@ -100,6 +100,7 @@ async fn help_and_status_reflect_the_configured_download_permissions() {
     );
     for input in ["/start", "/help", "/status"] {
         let parsed = TelegramCommand::parse(input, None).unwrap().unwrap();
+        assert_eq!(parsed == TelegramCommand::Start, input == "/start");
         let result = service.execute(parsed.into_bot_command().unwrap()).await.unwrap();
         let text = format_command_response(&result);
         if input == "/status" {

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-fn identity() -> Me {
+pub(super) fn identity() -> Me {
     serde_json::from_value(json!({
         "id": 123, "first_name": "Test", "username": "ExampleBot", "is_bot": true,
         "can_join_groups": true, "can_read_all_group_messages": false,
@@ -19,7 +19,7 @@ fn identity() -> Me {
     .unwrap()
 }
 
-fn group_message(text: &str) -> Message {
+pub(super) fn group_message(text: &str) -> Message {
     serde_json::from_value(json!({
         "message_id": 1, "date": 123_456,
         "from": {"id": 7, "first_name": "Test", "is_bot": false},
@@ -132,7 +132,11 @@ fn group_controls_retain_ownership_and_help_lists_enabled_actions() {
     assert!(!help.contains(".torrent"));
 }
 
-fn respond(listener: &TcpListener, method: &str, result: &serde_json::Value) -> serde_json::Value {
+pub(super) fn respond(
+    listener: &TcpListener,
+    method: &str,
+    result: &serde_json::Value,
+) -> serde_json::Value {
     let timeout = Duration::from_secs(5);
     let deadline = Instant::now() + timeout;
     listener.set_nonblocking(true).unwrap();
@@ -173,6 +177,9 @@ fn respond(listener: &TcpListener, method: &str, result: &serde_json::Value) -> 
     }
     .to_string();
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+    if data.is_empty() {
+        return json!({});
+    }
     serde_json::from_slice(&data).unwrap()
 }
 

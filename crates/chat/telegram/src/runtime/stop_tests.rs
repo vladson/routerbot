@@ -5,7 +5,7 @@ use routerbot_core::{DownloadState, DownloadStatus, Permission, TorrentSource};
 use super::*;
 
 #[derive(Clone, Default)]
-struct MockDownloads {
+pub(super) struct MockDownloads {
     current: Arc<Mutex<Vec<DownloadStatus>>>,
     stopped: Arc<Mutex<Vec<DownloadId>>>,
     removed: Arc<Mutex<Vec<(DownloadId, bool)>>>,

@@ -9,7 +9,8 @@ and no public webhook or inbound port.
 
 | In Telegram | What happens |
 | --- | --- |
-| `/start` or `/help` | See the commands enabled for you on this installation. |
+| **Start** or `/start` | Open the [button menu](docs/configuration.md#telegram-menu). In groups, pin the reply to `/start@ExampleBot` using your bot’s username. |
+| `/help` | See the commands enabled for you on this installation. |
 | `/status` | Check download counts and, on a configured Keenetic router, uptime. |
 | `/downloads` | Filter and page through downloads. Tap a number to see details, stop an active torrent or choose **Remove**. |
 | Send a magnet link or a `.torrent` file up to 4 MiB | Add it to Transmission immediately. Use `/add` for a magnet or HTTP(S) URL. |

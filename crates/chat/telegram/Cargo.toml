@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+openssl = "=0.10.82"
 log = "=0.4.35"
 routerbot-app = { version = "0.1.0", path = "../../app" }
 routerbot-core = { version = "0.1.0", path = "../../core" }
