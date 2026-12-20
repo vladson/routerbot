@@ -82,6 +82,7 @@ pub struct DownloadStatus {
     name: String,
     state: DownloadState,
     progress_percent: u8,
+    size_bytes: Option<u64>,
     download_rate_bytes_per_second: Option<u64>,
     upload_rate_bytes_per_second: Option<u64>,
 }
@@ -118,6 +119,7 @@ impl DownloadStatus {
             name,
             state,
             progress_percent,
+            size_bytes: None,
             download_rate_bytes_per_second,
             upload_rate_bytes_per_second,
         })
@@ -145,6 +147,19 @@ impl DownloadStatus {
     #[must_use]
     pub const fn progress_percent(&self) -> u8 {
         self.progress_percent
+    }
+
+    /// Associates the expected content size at completion, when known.
+    #[must_use]
+    pub const fn with_size_bytes(mut self, size: Option<u64>) -> Self {
+        self.size_bytes = size;
+        self
+    }
+
+    /// Returns the expected content size, which may differ from allocated disk space.
+    #[must_use]
+    pub const fn size_bytes(&self) -> Option<u64> {
+        self.size_bytes
     }
 
     /// Returns the optional download rate in bytes per second.

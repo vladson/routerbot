@@ -144,6 +144,8 @@ impl DownloadControl for TransmissionRpcAdapter {
                         TorrentGetField::PercentDone,
                         TorrentGetField::RateDownload,
                         TorrentGetField::RateUpload,
+                        TorrentGetField::SizeWhenDone,
+                        TorrentGetField::TotalSize,
                         TorrentGetField::Status,
                     ]),
                     None,
@@ -222,6 +224,8 @@ fn map_torrent(torrent: &Torrent) -> Result<DownloadStatus, AppError> {
         hash_string: required(torrent.hash_string.as_deref(), "hashString")?.to_owned(),
         name: required(torrent.name.as_deref(), "name")?.to_owned(),
         percent_done: torrent.percent_done,
+        size_when_done: torrent.size_when_done,
+        total_size: torrent.total_size,
         status: torrent.status,
         error: torrent.error,
         rate_download: torrent.rate_download,
@@ -235,6 +239,8 @@ struct DownloadRow {
     hash_string: String,
     name: String,
     percent_done: Option<f32>,
+    size_when_done: Option<i64>,
+    total_size: Option<i64>,
     status: Option<TorrentStatus>,
     error: Option<ErrorType>,
     rate_download: Option<i64>,
@@ -248,7 +254,12 @@ impl DownloadRow {
         let state = map_state(self.status, self.error, progress)?;
         let download_rate = non_negative_rate(self.rate_download, "rateDownload")?;
         let upload_rate = non_negative_rate(self.rate_upload, "rateUpload")?;
+        let size = [self.size_when_done, self.total_size]
+            .into_iter()
+            .flatten()
+            .find_map(|bytes| u64::try_from(bytes).ok());
         DownloadStatus::new(id, self.name, state, progress, download_rate, upload_rate)
+            .map(|download| download.with_size_bytes(size))
             .map_err(capability_error)
     }
 }
@@ -368,7 +379,7 @@ mod tests {
     #[tokio::test]
     async fn list_maps_transmission_statuses() {
         let body = format!(
-            r#"{{"arguments":{{"torrents":[{{"error":0,"hashString":"{HASH}","name":"Router image","percentDone":0.42,"rateDownload":1024,"rateUpload":12,"status":4}}]}},"result":"success"}}"#
+            r#"{{"arguments":{{"torrents":[{{"error":0,"hashString":"{HASH}","name":"Router image","percentDone":0.42,"rateDownload":1024,"rateUpload":12,"sizeWhenDone":5368709120,"totalSize":6442450944,"status":4}}]}},"result":"success"}}"#
         );
         let (endpoint, server) = rpc_server(&body);
         let adapter =
@@ -378,6 +389,8 @@ mod tests {
         let requests = server.join().expect("mock server should finish");
 
         assert_eq!(downloads.len(), 1);
+        assert!(requests[0].contains("sizeWhenDone") && requests[0].contains("totalSize"));
+        assert_eq!(downloads[0].size_bytes(), Some(5 << 30));
         assert_eq!(downloads[0].id().as_str(), HASH);
         assert_eq!(downloads[0].state(), DownloadState::Downloading);
         assert_eq!(downloads[0].progress_percent(), 42);
@@ -499,11 +512,15 @@ mod tests {
     #[tokio::test]
     async fn json_list_maps_downloads() {
         let (adapter, server) = json_server(
-            &json!({"torrents":[{"id":7,"hash_string":HASH,"name":"Router image","status":4,"percent_done":0.42,"error":0,"rate_download":1024,"rate_upload":12}]}),
+            &json!({"torrents":[{"id":7,"hash_string":HASH,"name":"Router image","status":4,"percent_done":0.42,"error":0,"rate_download":1024,"rate_upload":12,"size_when_done":-1,"total_size":6_442_450_944_i64}]}),
         );
         let downloads = adapter.list().await.unwrap();
         let request = json_request(server);
         assert_eq!(request["method"], "torrent_get");
+        for field in ["size_when_done", "total_size"] {
+            assert!(request["params"]["fields"].as_array().unwrap().contains(&json!(field)));
+        }
+        assert_eq!(downloads[0].size_bytes(), Some(6 << 30));
         assert!(request["params"]["fields"].as_array().unwrap().contains(&json!("hash_string")));
         assert_eq!(downloads[0].id().as_str(), HASH);
         assert_eq!(downloads[0].state(), DownloadState::Downloading);

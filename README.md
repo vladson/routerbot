@@ -17,7 +17,7 @@ and no public webhook or inbound port.
 | **Start** or `/start` | Open the [button menu](docs/configuration.md#telegram-menu). In groups, pin the reply to `/start@ExampleBot` using your bot’s username. |
 | `/help` | See the commands enabled for you on this installation. |
 | **Status** or `/status` | Check [download storage](docs/configuration.md#download-storage), download counts and, on a configured Keenetic router, uptime. |
-| `/downloads` | Filter and page through downloads. Tap a number to see details, stop an active torrent or choose **Remove**. |
+| `/downloads` | Open **Completed** to see the largest finished downloads first. Tap a number to check size and details, stop an active torrent or choose **Remove**. |
 | Send a magnet link or a `.torrent` file up to 4 MiB | Add it to Transmission immediately. Use `/add` for a magnet or HTTP(S) URL. |
 | `/stop` | Pick an active download to stop without deleting files. |
 | `/remove` | Choose a download and confirm whether to delete or keep its files. |

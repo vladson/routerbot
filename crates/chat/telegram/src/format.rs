@@ -101,7 +101,7 @@ pub fn format_command_response(response: &CommandResponse) -> String {
     truncate_utf16(text, TELEGRAM_MESSAGE_LIMIT)
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(super) fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} B");
     }

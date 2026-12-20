@@ -242,10 +242,15 @@ directly to Transmission. It never opens a path supplied in a filename.
 
 `/downloads` shows five items per page and counts across the full list.
 **Active** includes downloading and seeding even at zero speed. **Completed**
-shows finished, non-seeding items. **All** also includes queued, paused, stopped
+shows finished, non-seeding items from largest to smallest across all pages.
+Items with unknown sizes appear last. **All** also includes queued, paused, stopped
 and failed downloads. Use **Prev**, **Next** or **Refresh** to update the same
 message. Names that look identical after whitespace cleanup or truncation have a short
 hash suffix for identification.
+
+The list and detail card show the selected files' expected size at completion.
+If that figure is unavailable, Routerbot uses the total torrent size. The
+amount of disk space recovered by deleting files can differ.
 
 Tap a number to see the latest state and full hash for that torrent. **Stop**
 immediately stops a downloading or seeding torrent. **Remove…** opens the

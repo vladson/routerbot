@@ -111,6 +111,8 @@ impl DownloadControl for JsonRpcAdapter {
                 "percent_done",
                 "rate_download",
                 "rate_upload",
+                "size_when_done",
+                "total_size",
                 "status",
             ];
             let result = self.call("torrent_get", json!({"fields": fields})).await?;
