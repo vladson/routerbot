@@ -88,6 +88,9 @@ impl TelegramAdapter {
 
     /// Runs the Telegram adapter using long polling until it is stopped.
     pub async fn run_long_polling(self) {
+        if menu::register(&self.bot).await.is_err() {
+            log::warn!("Could not register the private Telegram menu. /start is still available.");
+        }
         let mut dispatcher = Dispatcher::builder(self.bot, handler_tree())
             .dependencies(teloxide::dptree::deps![self.state])
             .build();
@@ -197,11 +200,11 @@ async fn handle_message(
         };
         return execute_and_reply(
             &bot,
-            message.chat.id,
+            &message,
             BotCommand::AddTorrent { source },
             View::default(),
             &state.command_service,
-            None,
+            &me,
         )
         .await;
     }
@@ -225,22 +228,13 @@ async fn handle_message(
         bot.send_message(message.chat.id, ACCESS_DENIED).await?;
         return Ok(());
     }
-    let view = match (&command, user_id) {
-        (TelegramCommand::SelectStop, Some(user))
-            if state.command_service.permits(Permission::StopDownload) =>
-        {
-            View::stop_picker(user, 0)
-        }
-        (TelegramCommand::SelectRemove { delete_data }, Some(user))
-            if state.command_service.permits(Permission::RemoveDownload) =>
-        {
-            View::remove_picker(user, 0, *delete_data)
-        }
-        (TelegramCommand::SelectStop | TelegramCommand::SelectRemove { .. }, _) => {
-            bot.send_message(message.chat.id, ACCESS_DENIED).await?;
-            return Ok(());
-        }
-        _ => View::default(),
+    if command == TelegramCommand::Start {
+        let Some(user) = user_id else { return Ok(()) };
+        return menu::start(&bot, message.chat.id, user, &state.command_service).await;
+    }
+    let Some(view) = command_view(&command, user_id, &state.command_service) else {
+        bot.send_message(message.chat.id, ACCESS_DENIED).await?;
+        return Ok(());
     };
     let command = match command.into_bot_command() {
         Ok(command) => command,
@@ -260,9 +254,26 @@ async fn handle_message(
         return ask_confirmation(&bot, &state, message.chat.id, user, command).await;
     }
 
-    let group_username = (!message.chat.is_private()).then(|| me.username());
-    execute_and_reply(&bot, message.chat.id, command, view, &state.command_service, group_username)
-        .await
+    execute_and_reply(&bot, &message, command, view, &state.command_service, &me).await
+}
+
+fn command_view(
+    command: &TelegramCommand,
+    user: Option<u64>,
+    service: &CommandService,
+) -> Option<View> {
+    match (command, user) {
+        (TelegramCommand::SelectStop, Some(user)) if service.permits(Permission::StopDownload) => {
+            Some(View::stop_picker(user, 0))
+        }
+        (TelegramCommand::SelectRemove { delete_data }, Some(user))
+            if service.permits(Permission::RemoveDownload) =>
+        {
+            Some(View::remove_picker(user, 0, *delete_data))
+        }
+        (TelegramCommand::SelectStop | TelegramCommand::SelectRemove { .. }, _) => None,
+        _ => Some(View::default()),
+    }
 }
 
 async fn ask_confirmation(
@@ -303,10 +314,12 @@ async fn ask_confirmation(
     Ok(())
 }
 
+mod menu;
 mod removal;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Callback {
+    Menu(menu::Action),
     Downloads(View),
     Details(View, DownloadId),
     Stop(DownloadId),
@@ -323,6 +336,9 @@ fn parse_callback(
 ) -> Result<Callback, &'static str> {
     if !policy.is_allowed(chat, Some(user)) {
         return Err(ACCESS_DENIED);
+    }
+    if data.starts_with("menu:") {
+        return menu::Action::parse(data, chat, user).map(Callback::Menu);
     }
     if let Some((kind, rest)) = data.split_once(':')
         && matches!(kind, "stop" | "picker" | "rm" | "keep" | "remove-page" | "keep-page")
@@ -379,7 +395,8 @@ async fn update_downloads(
         Some(id) => view.details(&downloads, &id, query.from.id.0, service),
         None => view.render(&downloads),
     };
-    match bot.edit_message_text(chat_id, message_id, page.text).reply_markup(page.keyboard).await {
+    let keyboard = menu::with_home(page.keyboard, query.from.id.0);
+    match bot.edit_message_text(chat_id, message_id, page.text).reply_markup(keyboard).await {
         Ok(_) => {
             bot.answer_callback_query(query.id).await?;
         }
@@ -415,15 +432,18 @@ async fn stop_selected(service: &CommandService, id: DownloadId) -> Result<Strin
     Ok(format!("Stopped {}", crate::format::truncate_utf16(download.name().to_owned(), 180)))
 }
 
-// Keep the route back to the browser after consuming an action. Standalone
-// pickers have their own pagination callbacks and are cleared completely.
+// Keep only the browser and menu navigation after consuming an action.
 fn return_keyboard(keyboard: Option<&InlineKeyboardMarkup>) -> InlineKeyboardMarkup {
-    let back = keyboard.into_iter().flat_map(|kb| kb.inline_keyboard.iter().flatten()).find(|button| {
-        matches!(&button.kind, InlineKeyboardButtonKind::CallbackData(data) if View::parse(data).is_some())
-    });
-    back.map_or_else(InlineKeyboardMarkup::default, |button| {
-        InlineKeyboardMarkup::new([[button.clone()]])
-    })
+    let mut result = InlineKeyboardMarkup::default();
+    for button in keyboard.into_iter().flat_map(|kb| kb.inline_keyboard.iter().flatten()) {
+        if let InlineKeyboardButtonKind::CallbackData(data) = &button.kind
+            && (View::parse(data).is_some()
+                || (data.starts_with("menu:") && data.ends_with(":home")))
+        {
+            result.inline_keyboard.push(vec![button.clone()]);
+        }
+    }
+    result
 }
 
 fn has_button(keyboard: &InlineKeyboardMarkup, data: &str) -> bool {
@@ -443,9 +463,9 @@ fn checked_callback(
 ) -> Result<Callback, &'static str> {
     let callback = parse_callback(policy, chat, user, data)?;
     // A client can send callback data that was never offered on this message.
-    if !keyboard.is_some_and(|kb| has_button(kb, data)) {
-        return Err("This button is no longer available.");
-    }
+    let keyboard =
+        keyboard.filter(|kb| has_button(kb, data)).ok_or("This button is no longer available.")?;
+    menu::check_owner(keyboard, chat, user)?;
     Ok(callback)
 }
 
@@ -468,13 +488,20 @@ async fn handle_callback(
     let message_id = message.id();
     let user_id = query.from.id.0;
     let data = query.data.as_deref().unwrap_or_default();
-    let keyboard = message.regular_message().and_then(Message::reply_markup);
+    let keyboard = message
+        .regular_message()
+        .filter(|msg| {
+            msg.forward_origin().is_none()
+                && msg.from.as_ref().is_some_and(|author| author.id == me.id)
+        })
+        .and_then(Message::reply_markup);
     let callback = match checked_callback(&state.access_policy, chat_id.0, user_id, data, keyboard)
     {
         Ok(callback) => callback,
         Err(reason) => return answer_callback(&bot, query, reason, true).await,
     };
     let confirm = match callback {
+        Callback::Menu(action) => return menu::tap(&bot, &me, query, &state, action).await,
         Callback::Remove(id, delete_data) => {
             bot.answer_callback_query(query.id).await?;
             ask_confirmation(
@@ -596,19 +623,26 @@ async fn handle_confirmation(
 
 async fn execute_and_reply(
     bot: &Bot,
-    chat_id: teloxide::types::ChatId,
+    message: &Message,
     command: BotCommand,
     view: View,
     command_service: &CommandService,
-    group_username: Option<&str>,
+    me: &Me,
 ) -> HandlerResult {
+    let chat_id = message.chat.id;
     let text = match command_service.execute(command).await {
-        Ok(CommandResponse::Help { available }) => {
-            crate::format::format_help(&available, group_username)
-        }
+        Ok(CommandResponse::Help { available }) => crate::format::format_help(
+            &available,
+            (!message.chat.is_private()).then(|| me.username()),
+        ),
         Ok(CommandResponse::Downloads(downloads)) => {
             let page = view.render(&downloads);
-            bot.send_message(chat_id, page.text).reply_markup(page.keyboard).await?;
+            let keyboard = if let Some(user) = &message.from {
+                menu::with_home(page.keyboard, user.id.0)
+            } else {
+                page.keyboard
+            };
+            bot.send_message(chat_id, page.text).reply_markup(keyboard).await?;
             return Ok(());
         }
         Ok(response) => format_command_response(&response),
@@ -722,3 +756,6 @@ mod stop_tests;
 
 #[cfg(test)]
 mod group_tests;
+
+#[cfg(test)]
+mod menu_tests;

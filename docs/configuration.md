@@ -142,10 +142,35 @@ to add a download. Unsolicited documents, standalone magnets, ordinary replies,
 anonymous administrators and channel posts are ignored. Only the requester can
 confirm their action. **All group members can see commands and replies.**
 
+## Telegram menu
+
+**Private chat.** Tap **Start**. To reopen the controls, tap Telegram’s
+**Menu** and select **Open Routerbot** (`/start`). At startup Routerbot adds
+this shortcut to the private command list if missing. It keeps existing
+private shortcuts or copies the current default list if no private list
+exists. Later changes to the default list will not update that copy.
+Language-specific or chat-specific menus may take precedence. If registration
+fails or the list is full, `/start` still works.
+
+**Group.** After [configuring access](#telegram-groups), send
+`/start@ExampleBot` once with your bot’s username. Have someone with pin
+permission pin the **Open Routerbot** reply. The bot needs no pin privileges.
+Each tap creates a separate menu in the same group. Only the requester can
+operate it, but everyone can read the replies. Use the original launcher
+in each group. Forwarded controls are rejected.
+
+- **Downloads** opens the existing browser. Select a download to stop or
+  remove it. **‹ Menu** returns to the main controls.
+- **Status** shows the current report. **Help** lists available commands.
+- **Add** shows input instructions. In a group, tap **Copy add command**,
+  paste the command, add a space and your link, then send it.
+- **Rescan media** and **Reboot device** open confirmation prompts when
+  those capabilities are available.
+
 ## Telegram Commands
 
-`/start` and `/help` show only configured commands that the caller may use.
-They do not contact the configured adapters. `/status` shows device uptime when
+`/start` opens the menu and `/help` lists permitted commands without contacting
+the configured adapters. `/status` shows device uptime when
 supported and lists download counts by state when the caller can list downloads.
 A failed read marks that part of the report unavailable. The report excludes
 torrent names, identifiers and backend error details.
@@ -166,7 +191,7 @@ The Telegram adapter supports:
 
 ### Add a torrent
 
-Send a `.torrent` document of up to 4 MiB or paste a BitTorrent magnet link as
+In a private chat, send a `.torrent` document of up to 4 MiB or paste a BitTorrent magnet link as
 a standalone message. Both start an add request immediately. You can still use
 `/add` with a magnet or HTTP(S) URL. Ordinary text and standalone HTTP links
 are ignored. Routerbot reads documents into memory and sends their metadata
