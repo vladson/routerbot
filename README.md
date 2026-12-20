@@ -1,11 +1,16 @@
-# Routerbot
+# 🤖 Routerbot
+
+[![CI](https://github.com/vladson/routerbot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/vladson/routerbot/actions/workflows/ci.yml)
+[![Distribution](https://github.com/vladson/routerbot/actions/workflows/distribution.yml/badge.svg?branch=main)](https://github.com/vladson/routerbot/actions/workflows/distribution.yml)
+[![Rust 2024](https://img.shields.io/badge/Rust-2024-292929?logo=rust)](Cargo.toml)
+[![Telegram](https://img.shields.io/badge/Telegram-Setup-167DB1?logo=telegram&logoColor=white)](docs/telegram.md)
 
 Routerbot lets you manage Transmission downloads and refresh a DLNA library
 from Telegram. Run it on a Linux host, in Kubernetes, or on a Keenetic router
 with Entware. It uses long polling, so it needs outbound access to Telegram
 and no public webhook or inbound port.
 
-## What you can do
+## 🎛️ What you can do
 
 | In Telegram | What happens |
 | --- | --- |
@@ -24,7 +29,7 @@ confirmation or use `/remove --keep-data` to hide the deletion option.
 See the [command guide](docs/configuration.md#telegram-commands) for direct
 commands, filtering and confirmation behavior.
 
-## Choose an installation
+## 📦 Choose an installation
 
 | Platform | Start here | Media refresh |
 | --- | --- | --- |
@@ -32,7 +37,7 @@ commands, filtering and confirmation behavior.
 | Keenetic with Entware, MIPS little-endian | [OPKG installation and CI artifact](docs/keenetic.md) | Ask the built-in DLNA service to rescan using `ndmc`. |
 | Linux host | [Configuration guide](docs/configuration.md) and [minimal example](examples/config.linux.yaml) | Select the adapter features you need when building. |
 
-Start with a private Telegram chat. Create a bot with [BotFather](https://t.me/BotFather),
+Follow the [Telegram rollout guide](docs/telegram.md) for a new bot or an upgrade. Create a bot with [BotFather](https://t.me/BotFather),
 protect its token, and add your numeric Telegram user ID to `auth.allow_users`.
 Empty allowlists deny everyone. To share the bot, configure
 [Telegram group access](docs/configuration.md#telegram-groups) separately.
@@ -40,7 +45,7 @@ Each trusted group can grant all enabled commands to every member or to selected
 users. Run only one poller per token.
 See [security considerations](docs/security.md).
 
-## Kubernetes quick start
+## ☸️ Kubernetes quick start
 
 The [chart](deploy/helm/routerbot) starts one non-root pod. By default it
 mounts no Kubernetes API credentials and grants no workload permissions.
@@ -56,15 +61,13 @@ mounts no Kubernetes API credentials and grants no workload permissions.
 3. Optionally configure [DLNA refresh](docs/kubernetes.md#dlna-media-refresh).
    Managed access grants `get` and `patch` on a single named workload in the
    release namespace. The [DLNA example](examples/helm-dlna.yaml) uses placeholder names.
-4. Check out a `main` commit whose **Container and Helm chart** workflow has
-   published its image. Stop the previous poller before installing.
+4. Stop the previous poller before installing the versioned chart.
 
 ```sh
 kubectl config current-context
-COMMIT="$(git rev-parse HEAD)"
-helm upgrade --install routerbot ./deploy/helm/routerbot \
+helm upgrade --install routerbot oci://ghcr.io/vladson/charts/routerbot \
   --namespace "$NAMESPACE" --values "$VALUES" \
-  --set-string image.tag="sha-$COMMIT" --atomic --wait --timeout 5m
+  --version 0.4.0 --atomic --wait --timeout 5m
 kubectl -n "$NAMESPACE" rollout status deployment/routerbot
 ```
 
@@ -79,7 +82,7 @@ A digest takes precedence over `image.tag`. Update the digest on each upgrade.
 See [versioned OCI installation](docs/kubernetes.md#install-and-verify) and
 [upgrade and rollback](docs/kubernetes.md#upgrade-and-rollback).
 
-## Build and test
+## 🛠️ Build and test
 
 Cargo features select which adapters ship. Configuration binds those adapters
 to capabilities. A binding to an adapter missing from the binary fails startup.
@@ -114,6 +117,6 @@ Read the [architecture](docs/architecture.md), [glossary](GLOSSARY.md) and
 [development guide](docs/development.md) before contributing. Repository
 documentation, code and review text are written in English.
 
-## License
+## ⚖️ License
 
 MIT OR Apache-2.0.
