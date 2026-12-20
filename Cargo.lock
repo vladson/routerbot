@@ -1743,6 +1743,7 @@ dependencies = [
  "log",
  "routerbot-app",
  "routerbot-core",
+ "serde_json",
  "teloxide",
  "tokio",
  "url",

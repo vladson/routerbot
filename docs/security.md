@@ -2,10 +2,13 @@
 
 Routerbot is deny-by-default.
 
-Access must be granted explicitly through configured Telegram chat IDs or user IDs.
-An update is allowed when either its chat ID or sender user ID is configured. An
-allowed chat therefore grants access to every user in that chat. Empty allow lists
-deny all access.
+Private chats use either the configured chat ID or the sender ID. Groups require
+a separate [group policy](configuration.md#telegram-groups). Each authorized
+person can use every enabled command, including reboot and file deletion.
+Only enable `all_members` in a trusted group where you control invitations.
+New members gain the same access automatically. Everyone in the group can see
+commands and responses, including torrent names, URLs and status information.
+Never post credentials or private tracker links in a shared chat.
 
 Dangerous actions require confirmation. Device reboot and all torrent removals use single-use Telegram inline confirmations that are bound to the
 requesting chat and user and expire after two minutes. Confirmation state is kept

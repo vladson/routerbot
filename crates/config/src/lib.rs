@@ -218,10 +218,32 @@ pub struct AuthConfig {
     allow_chats: Vec<i64>,
     #[serde(default)]
     allow_users: Vec<u64>,
+    #[serde(default)]
+    groups: Vec<GroupConfig>,
+}
+
+/// Command access for one Telegram group or supergroup.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupConfig {
+    /// Negative Telegram chat ID.
+    pub chat_id: i64,
+    /// Grant all enabled commands to every verified member.
+    #[serde(default)]
+    pub all_members: bool,
+    /// Individual grants when all-member access is disabled.
+    #[serde(default)]
+    pub allow_users: Vec<u64>,
 }
 
 impl AuthConfig {
-    /// Returns allowed Telegram chat identifiers.
+    /// Returns group grants, independent of private chat permissions.
+    #[must_use]
+    pub fn groups(&self) -> &[GroupConfig] {
+        &self.groups
+    }
+
+    /// Returns allowed private Telegram chat identifiers.
     #[must_use]
     pub fn allow_chats(&self) -> &[i64] {
         &self.allow_chats
@@ -235,7 +257,22 @@ impl AuthConfig {
 
     fn validate(&self) -> Result<(), ConfigError> {
         reject_duplicates("auth.allow_chats", &self.allow_chats)?;
-        reject_duplicates("auth.allow_users", &self.allow_users)
+        reject_duplicates("auth.allow_users", &self.allow_users)?;
+        let mut seen = HashSet::new();
+        for group in &self.groups {
+            if group.chat_id >= 0 || !seen.insert(group.chat_id) {
+                return Err(ConfigError::validation(
+                    "auth.groups requires unique negative chat IDs",
+                ));
+            }
+            if group.all_members != group.allow_users.is_empty() || group.allow_users.contains(&0) {
+                return Err(ConfigError::validation(
+                    "each auth.groups entry requires either all_members: true or a nonempty allow_users list of positive IDs",
+                ));
+            }
+            reject_duplicates("auth.groups.allow_users", &group.allow_users)?;
+        }
+        Ok(())
     }
 }
 

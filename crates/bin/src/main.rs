@@ -189,10 +189,17 @@ async fn run_telegram(
 ) -> Result<()> {
     use routerbot_chat_telegram::{TelegramAccessPolicy, TelegramAdapter};
 
-    let access_policy = TelegramAccessPolicy::new(
+    let mut access_policy = TelegramAccessPolicy::new(
         config.auth().allow_chats().iter().copied(),
         config.auth().allow_users().iter().copied(),
     );
+    for group in config.auth().groups() {
+        if group.all_members {
+            access_policy.allow_all_members(group.chat_id);
+        } else {
+            access_policy.allow_group_users(group.chat_id, group.allow_users.iter().copied());
+        }
+    }
     let service = CommandService::new(registry, AuthzService::allow_permissions(permissions));
     TelegramAdapter::with_binding(
         secrets.bot_token().expose(),
