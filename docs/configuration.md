@@ -181,7 +181,8 @@ return to the menu even when the Help command is disabled.
 
 `/start` opens the menu and `/help` lists permitted commands without contacting
 the configured adapters. `/status` shows device uptime when
-supported and lists download counts by state when the caller can list downloads.
+supported. Callers with download listing access also see counts by state and
+free space for downloads.
 A failed read marks that part of the report unavailable. The report excludes
 torrent names, identifiers and backend error details.
 
@@ -198,6 +199,36 @@ The Telegram adapter supports:
 /rescan
 /reboot
 ```
+
+### Download storage
+
+Tap **Status** or send `/status` to see the space available to Transmission.
+Both legacy RPC on Keenetic and JSON-RPC on Kubernetes use the existing
+Transmission connection. No storage mount, path setting or Kubernetes API
+permission is needed by Routerbot.
+
+```text
+💾 Download storage
+5.0 GiB free of 50.0 GiB
+█████████░ 90.0% used
+⚠️ Low disk space
+```
+
+**Download storage** covers the default download directory. **Incomplete
+downloads** appears when Transmission stages unfinished files in a different
+directory. The directories may share a filesystem, so do not add their figures.
+Individual torrents may use other destinations. The numbers reflect the
+filesystem as seen by Transmission and can differ from a PVC's requested size.
+
+The percentage and bar show the share of capacity unavailable for new data,
+including reserved space. At 10% free or less the report includes a warning.
+Without a valid total, the bot shows free space alone and warns only at zero.
+These warnings appear on request. They do not pause downloads or send alerts.
+
+Routerbot makes one session query followed by one or two parallel space
+queries, with a two-second timeout per stage. A failed reading shows as
+unavailable while other results remain visible. Directory paths and backend
+diagnostics stay out of chat. Backends without storage support omit this section.
 
 ### Add a torrent
 

@@ -8,5 +8,9 @@ available for targets that `ring` does not support. The shared client also omits
 IDs and RPC bodies from debug logs to protect private tracker links and uploaded
 torrent metadata.
 
+The legacy session and free-space responses expose the optional incomplete
+directory settings and total capacity for Routerbot storage status. Both
+`total_size` and `total-size` are accepted. Older daemons can omit the total.
+
 Upstream: <https://github.com/j0rsa/transmission-rpc>
 License: MIT

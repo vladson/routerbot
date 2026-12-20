@@ -9,14 +9,33 @@ use routerbot_core::{
 use crate::{AppError, AuthzService, CapabilityRegistry};
 
 /// A single part of a status report. Backend errors stay out of chat responses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum StatusReading<T> {
     /// No reading is configured, supported or permitted.
+    #[default]
     Omitted,
     /// A configured adapter could not supply its reading.
     Unavailable,
     /// The latest value from the adapter.
     Available(T),
+}
+
+/// Space available to the download daemon for one directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageSpace {
+    /// Bytes available to the daemon.
+    pub free_bytes: u64,
+    /// Filesystem capacity if the daemon reports a usable total.
+    pub total_bytes: Option<u64>,
+}
+
+/// Independent storage readings without exposing filesystem paths.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DownloadStorage {
+    /// Default destination for completed downloads.
+    pub destination: StatusReading<StorageSpace>,
+    /// Separate working directory, if enabled and distinct.
+    pub incomplete: StatusReading<StorageSpace>,
 }
 
 /// Result of executing a normalized command.
@@ -28,11 +47,16 @@ pub enum CommandResponse {
         available: Vec<Permission>,
     },
     /// High-level status was requested.
+    ///
+    /// Callers matching older status responses should include `storage` or
+    /// use `..` to ignore fields they do not display.
     Status {
         /// Uptime reported by the configured device, when available.
         device_uptime: StatusReading<Duration>,
         /// Counts by state, without torrent names or identifiers.
         downloads: StatusReading<HashMap<DownloadState, usize>>,
+        /// Available download space, gated by download listing access.
+        storage: DownloadStorage,
     },
     /// Current downloads.
     Downloads(Vec<DownloadStatus>),
@@ -127,10 +151,10 @@ impl CommandService {
             },
             None => StatusReading::Omitted,
         };
-        let downloads = if self.authz.is_allowed(&BotCommand::ListDownloads)
+        let (downloads, storage) = if self.authz.is_allowed(&BotCommand::ListDownloads)
             && let Ok(adapter) = self.registry.downloads()
         {
-            match adapter.list().await {
+            let counts = match adapter.list().await {
                 Ok(rows) => {
                     let mut counts = HashMap::new();
                     for row in rows {
@@ -139,11 +163,12 @@ impl CommandService {
                     StatusReading::Available(counts)
                 }
                 Err(_) => StatusReading::Unavailable,
-            }
+            };
+            (counts, adapter.storage().await)
         } else {
-            StatusReading::Omitted
+            (StatusReading::Omitted, DownloadStorage::default())
         };
-        CommandResponse::Status { device_uptime, downloads }
+        CommandResponse::Status { device_uptime, downloads, storage }
     }
 
     /// Executes a normalized command.
@@ -244,6 +269,8 @@ mod tests {
     struct MockDownloads {
         list_called: Arc<AtomicBool>,
         fail_list: bool,
+        storage_called: Arc<AtomicBool>,
+        storage: DownloadStorage,
         stop_called: Arc<AtomicBool>,
         remove_called: Arc<AtomicBool>,
     }
@@ -264,6 +291,11 @@ mod tests {
                 }
                 Ok(vec![sample_download_status(), sample_download_status()])
             })
+        }
+
+        fn storage(&self) -> BoxFuture<'_, DownloadStorage> {
+            self.storage_called.store(true, Ordering::SeqCst);
+            Box::pin(async { self.storage.clone() })
         }
 
         fn stop(&self, _id: DownloadId) -> BoxFuture<'_, Result<(), AppError>> {
@@ -405,6 +437,7 @@ mod tests {
     fn help_and_restricted_status_do_not_query_downloads() {
         let adapter = MockDownloads::default();
         let called = adapter.list_called.clone();
+        let storage_called = adapter.storage_called.clone();
         let registry = CapabilityRegistry::new().with_downloads(adapter);
         let service = CommandService::new(
             registry.clone(),
@@ -430,18 +463,31 @@ mod tests {
             CommandResponse::Status {
                 device_uptime: StatusReading::Omitted,
                 downloads: StatusReading::Omitted,
+                storage: DownloadStorage::default(),
             }
         );
         block_on(service_with_all_permissions(registry).execute(BotCommand::Help)).unwrap();
         assert!(!called.load(Ordering::SeqCst));
+        assert!(!storage_called.load(Ordering::SeqCst));
     }
 
     #[test]
     fn status_aggregates_downloads_and_keeps_uptime_on_failure() {
         for fail_list in [false, true] {
-            let registry = CapabilityRegistry::new()
-                .with_device(MockDevice)
-                .with_downloads(MockDownloads { fail_list, ..MockDownloads::default() });
+            let storage = DownloadStorage {
+                destination: if fail_list {
+                    StatusReading::Available(StorageSpace { free_bytes: 123, total_bytes: None })
+                } else {
+                    StatusReading::Unavailable
+                },
+                ..DownloadStorage::default()
+            };
+            let registry =
+                CapabilityRegistry::new().with_device(MockDevice).with_downloads(MockDownloads {
+                    fail_list,
+                    storage: storage.clone(),
+                    ..MockDownloads::default()
+                });
             let service = service_with_all_permissions(registry);
             let response = block_on(service.execute(BotCommand::ShowStatus)).unwrap();
             let downloads = if fail_list {
@@ -454,6 +500,7 @@ mod tests {
                 CommandResponse::Status {
                     device_uptime: StatusReading::Available(Duration::from_secs(62_055)),
                     downloads,
+                    storage,
                 }
             );
         }
@@ -468,7 +515,8 @@ mod tests {
             response,
             CommandResponse::Status {
                 device_uptime: StatusReading::Available(Duration::from_secs(62_055)),
-                downloads: StatusReading::Omitted
+                downloads: StatusReading::Omitted,
+                storage: DownloadStorage::default(),
             }
         );
     }
@@ -481,7 +529,8 @@ mod tests {
             response,
             CommandResponse::Status {
                 device_uptime: StatusReading::Omitted,
-                downloads: StatusReading::Omitted
+                downloads: StatusReading::Omitted,
+                storage: DownloadStorage::default(),
             }
         );
     }
