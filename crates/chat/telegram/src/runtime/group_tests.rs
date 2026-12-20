@@ -1,11 +1,13 @@
 //! Exercise group access against synthetic Telegram updates and a local Bot API.
 use super::*;
-use routerbot_app::{AuthzService, CapabilityRegistry};
+use routerbot_app::{AuthzService, BoxFuture, CapabilityRegistry, DeviceControl};
 use serde_json::json;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
+    time::Duration,
 };
 
 fn identity() -> Me {
@@ -131,7 +133,22 @@ fn group_controls_retain_ownership_and_help_lists_enabled_actions() {
 }
 
 fn respond(listener: &TcpListener, method: &str, result: &serde_json::Value) -> serde_json::Value {
-    let (mut stream, _) = listener.accept().unwrap();
+    let timeout = Duration::from_secs(5);
+    let deadline = Instant::now() + timeout;
+    listener.set_nonblocking(true).unwrap();
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "timed out waiting for {method}");
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("accepting {method}: {error}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream.set_read_timeout(Some(timeout)).unwrap();
+    stream.set_write_timeout(Some(timeout)).unwrap();
     let mut reader = BufReader::new(&mut stream);
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
@@ -149,19 +166,65 @@ fn respond(listener: &TcpListener, method: &str, result: &serde_json::Value) -> 
     }
     let mut data = vec![0; size];
     reader.read_exact(&mut data).unwrap();
-    let body = json!({"ok":true,"result":result}).to_string();
+    let body = if result.is_null() {
+        json!({"ok":false, "error_code":400, "description":"Bad Request: user not found"})
+    } else {
+        json!({"ok":true,"result":result})
+    }
+    .to_string();
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
     serde_json::from_slice(&data).unwrap()
+}
+
+#[derive(Clone, Default)]
+struct MockDevice(Arc<AtomicUsize>);
+
+impl DeviceControl for MockDevice {
+    fn reboot(&self) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+    }
+
+    fn uptime(&self) -> BoxFuture<'_, Result<Option<Duration>, AppError>> {
+        panic!("confirmation should not query uptime")
+    }
+}
+
+fn confirmation(user: u64, message: &serde_json::Value) -> CallbackQuery {
+    serde_json::from_value(json!({
+        "id": "test", "chat_instance": "group",
+        "from": {"id": user, "first_name":"Test", "is_bot":false},
+        "message": message, "data": CONFIRM_CALLBACK
+    }))
+    .unwrap()
+}
+
+fn check_tap(listener: &TcpListener, user: u64, status: Option<&str>, expected: &str) {
+    let member = status
+        .map(|status| {
+            json!({
+                "status":status, "user":{"id":user,"first_name":"Test","is_bot":false}
+            })
+        })
+        .unwrap_or_default();
+    let lookup = respond(listener, "getchatmember", &member);
+    assert_eq!(lookup["chat_id"], -10);
+    assert_eq!(lookup["user_id"], user);
+    let answer = respond(listener, "answercallbackquery", &json!(true));
+    assert_eq!(answer["text"], expected);
 }
 
 #[tokio::test]
 async fn ordinary_member_can_request_reboot_but_only_the_requester_can_confirm() {
     let mut policy = TelegramAccessPolicy::default();
     policy.allow_all_members(-10);
+    let device = MockDevice::default();
     let adapter = TelegramAdapter::new(
         "test",
         CommandService::new(
-            CapabilityRegistry::new(),
+            CapabilityRegistry::new().with_device(device.clone()),
             AuthzService::allow_permissions([Permission::RebootDevice]),
         ),
         policy,
@@ -175,20 +238,43 @@ async fn ordinary_member_can_request_reboot_but_only_the_requester_can_confirm()
         assert_eq!(lookup["user_id"], 7);
         let prompt = respond(&listener, "sendmessage", &json!(group_message("Confirm")));
         assert_eq!(prompt["chat_id"], -10);
-        assert!(prompt["reply_markup"].to_string().contains(CONFIRM_CALLBACK));
+        let mut message = json!(group_message("Confirm"));
+        message["reply_markup"] = prompt["reply_markup"].clone();
+        message["from"] = json!(identity().user);
+        (listener, message)
     });
-    handle_message(bot, identity(), group_message("/reboot@ExampleBot"), adapter.state.clone())
+    handle_message(
+        bot.clone(),
+        identity(),
+        group_message("/reboot@ExampleBot"),
+        adapter.state.clone(),
+    )
+    .await
+    .unwrap();
+    let (listener, message) = server.join().unwrap();
+
+    // All four taps target the same pending confirmation.
+    let server = thread::spawn(move || {
+        check_tap(&listener, 8, Some("member"), ACCESS_DENIED);
+        check_tap(&listener, 7, Some("left"), ACCESS_DENIED);
+        check_tap(&listener, 7, None, ACCESS_DENIED);
+        check_tap(&listener, 7, Some("member"), "Confirmed.");
+        let edited = json!(group_message("Updated"));
+        respond(&listener, "editmessagereplymarkup", &edited);
+        respond(&listener, "editmessagetext", &edited);
+    });
+    for user in [8, 7, 7] {
+        handle_callback(
+            bot.clone(),
+            identity(),
+            confirmation(user, &message),
+            adapter.state.clone(),
+        )
         .await
         .unwrap();
+        assert_eq!(device.0.load(Ordering::SeqCst), 0);
+    }
+    handle_callback(bot, identity(), confirmation(7, &message), adapter.state).await.unwrap();
     server.join().unwrap();
-    let key = ConfirmationKey { chat_id: -10, message_id: 1 };
-    let mut store = adapter.state.confirmations.lock().unwrap();
-    assert!(matches!(
-        store.resolve(key, 8, true, Instant::now()),
-        ConfirmationResolution::Forbidden
-    ));
-    assert!(matches!(
-        store.resolve(key, 7, true, Instant::now()),
-        ConfirmationResolution::Confirmed(BotCommand::RebootDevice)
-    ));
+    assert_eq!(device.0.load(Ordering::SeqCst), 1);
 }
