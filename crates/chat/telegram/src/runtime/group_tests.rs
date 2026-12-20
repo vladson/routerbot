@@ -202,13 +202,12 @@ fn confirmation(user: u64, message: &serde_json::Value) -> CallbackQuery {
 }
 
 fn check_tap(listener: &TcpListener, user: u64, status: Option<&str>, expected: &str) {
-    let member = status
-        .map(|status| {
-            json!({
-                "status":status, "user":{"id":user,"first_name":"Test","is_bot":false}
-            })
-        })
-        .unwrap_or_default();
+    let member = match status {
+        Some(status) => json!({
+            "status":status, "user":{"id":user,"first_name":"Test","is_bot":false}
+        }),
+        None => serde_json::Value::Null,
+    };
     let lookup = respond(listener, "getchatmember", &member);
     assert_eq!(lookup["chat_id"], -10);
     assert_eq!(lookup["user_id"], user);
