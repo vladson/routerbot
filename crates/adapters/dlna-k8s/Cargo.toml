@@ -8,9 +8,9 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-routerbot-app = { version = "0.4.0", path = "../../app" }
-routerbot-core = { version = "0.4.0", path = "../../core" }
-routerbot-adapter-kubernetes = { version = "0.4.0", path = "../kubernetes" }
+routerbot-app = { version = "0.4.1", path = "../../app" }
+routerbot-core = { version = "0.4.1", path = "../../core" }
+routerbot-adapter-kubernetes = { version = "0.4.1", path = "../kubernetes" }
 
 [lints]
 workspace = true

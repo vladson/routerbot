@@ -83,7 +83,7 @@ For a published version, install the matching chart and image together:
 
 ```sh
 helm upgrade --install routerbot oci://ghcr.io/vladson/charts/routerbot \
-  --version 0.4.0 -n "$NAMESPACE" -f "$VALUES" --atomic --wait --timeout 5m
+  --version 0.4.1 -n "$NAMESPACE" -f "$VALUES" --atomic --wait --timeout 5m
 kubectl -n "$NAMESPACE" rollout status deployment/routerbot
 ```
 
@@ -131,9 +131,9 @@ ruby scripts/check-distribution.rb routerbot:smoke
 
 Pull requests build and test native amd64 and arm64 images without publishing.
 A push to main publishes the validated images to GHCR under `sha-<commit>`.
-After both CI and distribution succeed on main, tag the same commit (for example, `v0.4.0`).
+After both CI and distribution succeed on main, tag the same commit (for example, `v0.4.1`).
 Keep the workspace version, chart version and appVersion aligned. The tag workflow
-promotes the published image to `0.4.0` and pushes the matching chart to the
+promotes the published image to `0.4.1` and pushes the matching chart to the
 `charts` repository. For forks, update the default image repository before publishing.
 
 Check visibility for **both** packages after their first push. Set visibility to

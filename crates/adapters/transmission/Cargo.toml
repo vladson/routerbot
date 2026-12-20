@@ -10,8 +10,8 @@ repository.workspace = true
 [dependencies]
 base64 = "=0.23.1"
 reqwest = { version = "=0.12.28", default-features = false, features = ["native-tls", "json"] }
-routerbot-app = { version = "0.4.0", path = "../../app" }
-routerbot-core = { version = "0.4.0", path = "../../core" }
+routerbot-app = { version = "0.4.1", path = "../../app" }
+routerbot-core = { version = "0.4.1", path = "../../core" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 thiserror = "=2.0.21"
