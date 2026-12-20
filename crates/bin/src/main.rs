@@ -1,5 +1,7 @@
 //! Routerbot binary entry point.
 
+mod logging;
+
 use std::{ffi::OsString, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -13,7 +15,7 @@ const DEFAULT_CONFIG_PATH: &str = "/opt/etc/routerbot/config.yaml";
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    logging::init()?;
     let arguments = Arguments::parse(std::env::args_os().skip(1))?;
     if arguments.help {
         println!("{}", Arguments::usage());
@@ -26,10 +28,32 @@ async fn main() -> Result<()> {
 
     let config_path = arguments.config_path();
     let config = RouterbotConfig::from_path(&config_path)
+        .map_err(|error| match error {
+            // YAML parser errors can quote entire lines, including accidental inline secrets.
+            routerbot_config::ConfigError::Parse(source) => source.location().map_or_else(
+                || anyhow::anyhow!("invalid configuration YAML"),
+                |at| {
+                    anyhow::anyhow!(
+                        "invalid configuration YAML at line {}, column {}",
+                        at.line(),
+                        at.column()
+                    )
+                },
+            ),
+            other => anyhow::Error::new(other),
+        })
         .with_context(|| format!("failed to load {}", config_path.display()))?;
     let secrets = config.resolve_secrets().context("failed to resolve configured secrets")?;
     let (registry, permissions) = build_registry(&config, &secrets)?;
 
+    log::info!(
+        "Routerbot {} configured, permissions={permissions:?}, Telegram address bound={}, interface bound={}, private access configured={}, groups={}",
+        env!("CARGO_PKG_VERSION"),
+        config.bot().bind_address().is_some(),
+        config.bot().bind_interface().is_some(),
+        !config.auth().allow_users().is_empty() || !config.auth().allow_chats().is_empty(),
+        config.auth().groups().len()
+    );
     if arguments.check_config {
         println!("Configuration is valid: {}", config_path.display());
         return Ok(());
@@ -210,8 +234,9 @@ async fn run_telegram(
     )
     .map_err(anyhow::Error::from_boxed)
     .context("failed to configure Telegram HTTP client")?
-    .run_long_polling()
-    .await;
+    .try_run_long_polling()
+    .await
+    .map_err(anyhow::Error::msg)?;
     Ok(())
 }
 

@@ -28,6 +28,13 @@ volumeMounts:
     mountPath: /etc/routerbot
     readOnly: true
 env:
+  {{- with .Values.logFilter }}
+  {{- if hasKey $.Values.secretEnv "RUST_LOG" }}
+  {{- fail "configure only one of logFilter and secretEnv.RUST_LOG" }}
+  {{- end }}
+  - name: RUST_LOG
+    value: {{ . | quote }}
+  {{- end }}
   {{- range $name, $source := .Values.secretEnv }}
   - name: {{ $name | quote }}
     valueFrom:

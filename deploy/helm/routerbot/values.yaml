@@ -6,6 +6,9 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
+# Optional RUST_LOG filter. Empty uses the binary's info default.
+logFilter: ""
+
 # Use one existing object containing config.yaml to skip ConfigMap generation.
 existingConfigMap: ""
 existingSecret: ""

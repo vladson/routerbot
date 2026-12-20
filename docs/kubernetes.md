@@ -5,6 +5,14 @@ access to Telegram, DNS and any configured Transmission endpoint. It creates
 no Service, Ingress or persistent storage. API access is off by default. The
 image includes Telegram and Transmission. Router-local commands are unavailable.
 
+## Diagnostics
+
+The container writes to stderr. Read the log with
+`kubectl -n "$NAMESPACE" logs deployment/routerbot --tail=100`.
+To diagnose access decisions, set `logFilter: "info,routerbot_chat_telegram=debug"`
+in your values and upgrade the release. Clear it to restore the info default.
+See [logging settings](configuration.md#logging).
+
 ## Prepare configuration
 
 Use Helm 3 and an existing namespace. Store private files outside the checkout.

@@ -53,7 +53,7 @@ async fn read<F: Future<Output = Option<StorageSpace>>>(
 
 pub(super) async fn legacy(client: &SharableTransClient) -> DownloadStorage {
     let session = async {
-        let reply = client.session_get().await.ok()?;
+        let reply = client.session_get().await.map_err(super::legacy_error).ok()?;
         if !reply.is_ok() {
             return None;
         }
@@ -64,7 +64,7 @@ pub(super) async fn legacy(client: &SharableTransClient) -> DownloadStorage {
         })
     };
     read(session, |path| async move {
-        let reply = client.free_space(path).await.ok()?;
+        let reply = client.free_space(path).await.map_err(super::legacy_error).ok()?;
         if !reply.is_ok() {
             return None;
         }

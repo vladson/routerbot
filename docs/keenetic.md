@@ -59,11 +59,17 @@ allowed private chat or user identifier; an empty allow-list intentionally rejec
 every caller. Add both Transmission credential variables only when its RPC endpoint
 requires HTTP authentication.
 
-Validate and start the service:
+The init script loads `routerbot.env` automatically. For a manual check, load
+it in a subshell so the exported credentials expire when the check finishes.
+Keep the `export` prefixes from the example. Start the service only if validation
+succeeds.
 
 ```sh
-/opt/bin/routerbot --check-config --config /opt/etc/routerbot/config.yaml
-/opt/etc/init.d/S99routerbot start
+(
+    . /opt/etc/routerbot/routerbot.env &&
+    /opt/bin/routerbot --check-config --config /opt/etc/routerbot/config.yaml
+) &&
+/opt/etc/init.d/S99routerbot start &&
 /opt/etc/init.d/S99routerbot check
 ```
 
@@ -140,10 +146,24 @@ bundle uses another path.
 
 ## Troubleshooting
 
-Run Routerbot in the foreground with `RUST_LOG=debug` to diagnose startup failures:
+To send logs to the local syslog daemon, set `export ROUTERBOT_LOG_TARGET='syslog'`
+in `routerbot.env` and restart the service. Check the socket with `ls -l /dev/log`.
+If your daemon uses another socket, set `ROUTERBOT_SYSLOG_SOCKET`. Look for
+`routerbot` in the daemon's output, for example `logread | grep routerbot`
+where available. See [logging settings](configuration.md#logging).
+
+For temporary foreground diagnostics, stop the service first to avoid competing
+pollers. Send a private `/status`, then press Ctrl+C and restart the service.
 
 ```sh
-RUST_LOG=debug /opt/bin/routerbot --config /opt/etc/routerbot/config.yaml
+/opt/etc/init.d/S99routerbot stop
+(
+    . /opt/etc/routerbot/routerbot.env || exit 1
+    export SSL_CERT_FILE="${SSL_CERT_FILE:-/opt/etc/ssl/certs/ca-certificates.crt}"
+    export ROUTERBOT_LOG_TARGET=stderr RUST_LOG=info,routerbot_chat_telegram=debug
+    /opt/bin/routerbot --config /opt/etc/routerbot/config.yaml
+)
+/opt/etc/init.d/S99routerbot start
 ```
 
 Check `ndmc` independently with:
