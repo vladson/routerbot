@@ -62,7 +62,12 @@ async fn start(
         serde_json::from_value(private).unwrap()
     };
     let server = thread::spawn(move || {
-        let request = respond(&listener, "sendmessage", &json!(group_message("Menu")));
+        let sent = json!(group_message("Menu"));
+        let mut request = respond(&listener, "sendmessage", &sent);
+        if group {
+            request = respond(&listener, "editmessagereplymarkup", &sent);
+            assert_eq!(request["message_id"], sent["message_id"]);
+        }
         (listener, outgoing(&request))
     });
     handle_message(bot.clone(), identity(), input, state.clone()).await.unwrap();
@@ -89,15 +94,12 @@ async fn shared_group_launcher_creates_separate_personal_menus() {
         let denied = respond(&listener, "answercallbackquery", &json!(true));
         assert_eq!(denied["text"], ACCESS_DENIED);
     });
+    let data = launcher["reply_markup"]["inline_keyboard"][0][0]["callback_data"].as_str().unwrap();
+    assert!(data.len() <= 64);
     for user in [7, 8, 9] {
-        handle_callback(
-            bot.clone(),
-            identity(),
-            tap(user, &launcher, "menu:open:-10"),
-            state.clone(),
-        )
-        .await
-        .unwrap();
+        handle_callback(bot.clone(), identity(), tap(user, &launcher, data), state.clone())
+            .await
+            .unwrap();
     }
     server.join().unwrap();
 }
@@ -202,5 +204,90 @@ async fn group_add_offers_the_addressed_command_and_a_way_back() {
         assert_eq!(rows[1][0]["callback_data"], "menu:7:home");
     });
     handle_callback(bot, identity(), tap(7, &personal, "menu:7:add"), state).await.unwrap();
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn inaccessible_launcher_survives_restart_but_rejects_replays_and_foreign_users() {
+    let (bot, state, listener) = setup();
+    let (_, launcher) = start(&bot, &state, listener, true).await;
+    let data = launcher["reply_markup"]["inline_keyboard"][0][0]["callback_data"].as_str().unwrap();
+    let (bot, state, listener) = setup();
+    let server = thread::spawn(move || {
+        respond(&listener, "answercallbackquery", &json!(true));
+        let menu = respond(&listener, "sendmessage", &json!(group_message("Controls")));
+        assert!(menu["reply_markup"].to_string().contains("menu:8:status"));
+        for expected in [
+            ACCESS_DENIED,
+            "This button is no longer available.",
+            "This button is no longer available.",
+            "This button is no longer available.",
+            "This button is no longer available.",
+        ] {
+            let reply = respond(&listener, "answercallbackquery", &json!(true));
+            assert_eq!(reply["text"], expected);
+        }
+    });
+    let old = json!({"chat":launcher["chat"],"message_id":launcher["message_id"],"date":0});
+    let mut copy = old.clone();
+    copy["message_id"] = json!(2);
+    let mut forwarded = launcher.clone();
+    forwarded["forward_origin"] =
+        json!({"type":"hidden_user","date":123_456,"sender_user_name":"Test"});
+    for (user, message, value) in [
+        (8, &old, data),
+        (9, &old, data),
+        (8, &copy, data),
+        (8, &old, "menu:open:-10"),
+        (8, &old, "menu:8:status"),
+        (8, &forwarded, data),
+    ] {
+        handle_callback(bot.clone(), identity(), tap(user, message, value), state.clone())
+            .await
+            .unwrap();
+    }
+    server.join().unwrap();
+    assert!(!menu::verified_launcher(&bot, teloxide::types::ChatId(-11), MessageId(1), data));
+    assert!(!menu::verified_launcher(
+        &Bot::new("rotated"),
+        teloxide::types::ChatId(-10),
+        MessageId(1),
+        data
+    ));
+}
+
+#[tokio::test]
+async fn downloads_only_caller_can_return_to_a_restricted_menu_without_help_access() {
+    let (bot, mut state, listener) = setup();
+    Arc::get_mut(&mut state).unwrap().command_service = CommandService::new(
+        CapabilityRegistry::new().with_downloads(MockDownloads::default()),
+        AuthzService::allow_permissions([Permission::ListDownloads]),
+    );
+    assert!(state.command_service.authorize(&BotCommand::Help).is_err());
+    let server = thread::spawn(move || {
+        let request = respond(&listener, "sendmessage", &json!(group_message("Downloads")));
+        (listener, outgoing(&request))
+    });
+    handle_message(bot.clone(), identity(), group_message("/downloads@ExampleBot"), state.clone())
+        .await
+        .unwrap();
+    let (listener, page) = server.join().unwrap();
+    let server = thread::spawn(move || {
+        let denied = respond(&listener, "answercallbackquery", &json!(true));
+        assert_eq!(denied["text"], ACCESS_DENIED);
+        respond(&listener, "answercallbackquery", &json!(true));
+        let menu = respond(&listener, "editmessagetext", &json!(group_message("Menu")));
+        assert_eq!(
+            menu["reply_markup"]["inline_keyboard"],
+            json!([[{
+                "text":"Downloads","callback_data":"menu:7:downloads"
+            }]])
+        );
+    });
+    for user in [8, 7] {
+        handle_callback(bot.clone(), identity(), tap(user, &page, "menu:7:home"), state.clone())
+            .await
+            .unwrap();
+    }
     server.join().unwrap();
 }

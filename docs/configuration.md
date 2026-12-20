@@ -159,6 +159,16 @@ Each tap creates a separate menu in the same group. Only the requester can
 operate it, but everyone can read the replies. Use the original launcher
 in each group. Forwarded controls are rejected.
 
+Wait for the button to appear before pinning. Routerbot attaches it after
+Telegram assigns the message ID. The launcher stays valid across restarts
+even if Telegram omits the original keyboard. After rotating the bot token,
+or when replacing an unsigned launcher from a preview build, send
+`/start@ExampleBot` again and pin the new reply. If the button fails to
+appear, repeat that setup step.
+
+The menu shows only permitted actions. A caller with download access can
+return to the menu even when the Help command is disabled.
+
 - **Downloads** opens the existing browser. Select a download to stop or
   remove it. **‹ Menu** returns to the main controls.
 - **Status** shows the current report. **Help** lists available commands.

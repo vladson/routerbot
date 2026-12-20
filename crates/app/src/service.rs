@@ -93,7 +93,10 @@ impl CommandService {
         self.registry.media_index().is_ok_and(|index| index.restarts_server())
     }
 
-    fn help(&self) -> CommandResponse {
+    /// Returns configured operations granted to the caller without executing a command.
+    /// Rendering a menu does not require permission to execute Help.
+    #[must_use]
+    pub fn available_permissions(&self) -> Vec<Permission> {
         let mut available = vec![Permission::ViewHelp, Permission::ViewStatus];
         if self.registry.downloads().is_ok() {
             available.extend([
@@ -112,7 +115,7 @@ impl CommandService {
             available.push(Permission::RebootDevice);
         }
         available.retain(|permission| self.authz.grants(*permission));
-        CommandResponse::Help { available }
+        available
     }
 
     async fn status(&self) -> CommandResponse {
@@ -155,7 +158,9 @@ impl CommandService {
         self.authorize(&command)?;
 
         match command {
-            BotCommand::Help => Ok(self.help()),
+            BotCommand::Help => {
+                Ok(CommandResponse::Help { available: self.available_permissions() })
+            }
             BotCommand::ShowStatus => Ok(self.status().await),
             BotCommand::ListDownloads => {
                 let downloads = self.registry.downloads()?.list().await?;

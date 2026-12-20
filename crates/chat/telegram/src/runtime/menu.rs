@@ -1,22 +1,23 @@
 //! Reusable group launcher and requester-owned Telegram menus.
 use super::{
-    ACCESS_DENIED, HandlerResult, RuntimeState, answer_callback, ask_confirmation, send_app_error,
-    update_downloads,
+    ACCESS_DENIED, HandlerResult, RuntimeState, answer_callback, ask_confirmation, update_downloads,
 };
 use crate::{
     downloads::View,
     format::{format_app_error, format_command_response},
 };
-use routerbot_app::{AppError, CommandResponse, CommandService};
+use openssl::{base64, error::ErrorStack, hash::MessageDigest, memcmp, pkey::PKey, sign::Signer};
+use routerbot_app::CommandService;
 use routerbot_core::{BotCommand, Permission};
 use teloxide::{
     payloads::{
-        EditMessageTextSetters, GetMyCommandsSetters, SendMessageSetters, SetMyCommandsSetters,
+        EditMessageReplyMarkupSetters, EditMessageTextSetters, GetMyCommandsSetters,
+        SendMessageSetters, SetMyCommandsSetters,
     },
     prelude::{Bot, CallbackQuery, Requester},
     types::{
         BotCommand as TelegramShortcut, BotCommandScope, ChatId, CopyTextButton,
-        InlineKeyboardButton, InlineKeyboardButtonKind, InlineKeyboardMarkup, Me,
+        InlineKeyboardButton, InlineKeyboardButtonKind, InlineKeyboardMarkup, Me, MessageId,
     },
 };
 
@@ -65,10 +66,7 @@ impl Action {
         (Self::Reboot, Permission::RebootDevice, "reboot", "Reboot device"),
     ];
 
-    pub(super) fn parse(data: &str, chat: i64, user: u64) -> Result<Self, &'static str> {
-        if chat < 0 && data == format!("menu:open:{chat}") {
-            return Ok(Self::Open);
-        }
+    pub(super) fn parse(data: &str, user: u64) -> Result<Self, &'static str> {
         let (owner, key) =
             data.strip_prefix("menu:").and_then(|s| s.split_once(':')).ok_or(STALE)?;
         if owner.parse::<u64>() != Ok(user) {
@@ -101,27 +99,38 @@ pub(super) fn with_home(mut keyboard: InlineKeyboardMarkup, user: u64) -> Inline
 
 // The Menu button carries ownership across download pages without extending
 // the existing item callbacks, which can already approach Telegram's byte limit.
-pub(super) fn check_owner(
-    keyboard: &InlineKeyboardMarkup,
-    chat: i64,
-    user: u64,
-) -> Result<(), &'static str> {
+pub(super) fn check_owner(keyboard: &InlineKeyboardMarkup, user: u64) -> Result<(), &'static str> {
     for button in keyboard.inline_keyboard.iter().flatten() {
         if let InlineKeyboardButtonKind::CallbackData(data) = &button.kind
             && data.starts_with("menu:")
             && data.ends_with(":home")
         {
-            Action::parse(data, chat, user)?;
+            Action::parse(data, user)?;
         }
     }
     Ok(())
 }
 
-async fn available(service: &CommandService) -> Result<Vec<Permission>, AppError> {
-    let CommandResponse::Help { available } = service.execute(BotCommand::Help).await? else {
-        unreachable!("Help always returns the available commands")
-    };
-    Ok(available)
+pub(super) const LAUNCHER_PREFIX: &str = "menu:open:";
+
+// Telegram may omit the keyboard on old messages. Authenticate only the public
+// launcher, binding it to Telegram's original chat and message IDs across restarts.
+fn launcher_data(bot: &Bot, chat: ChatId, id: MessageId) -> Result<String, ErrorStack> {
+    let key = PKey::hmac(bot.token().as_bytes())?;
+    let mut signer = Signer::new(MessageDigest::sha256(), &key)?;
+    signer.update(b"routerbot/group-launcher/v1")?;
+    signer.update(&chat.0.to_be_bytes())?;
+    signer.update(&id.0.to_be_bytes())?;
+    let tag = base64::encode_block(&signer.sign_to_vec()?);
+    Ok(format!("{LAUNCHER_PREFIX}{tag}"))
+}
+
+pub(super) fn verified_launcher(bot: &Bot, chat: ChatId, id: MessageId, data: &str) -> bool {
+    chat.0 < 0
+        && id.0 > 0
+        && launcher_data(bot, chat, id).is_ok_and(|expected| {
+            expected.len() == data.len() && memcmp::eq(expected.as_bytes(), data.as_bytes())
+        })
 }
 
 pub(super) async fn start(
@@ -130,18 +139,25 @@ pub(super) async fn start(
     user: u64,
     service: &CommandService,
 ) -> HandlerResult {
-    let permissions = match available(service).await {
-        Ok(value) => value,
-        Err(error) => return send_app_error(bot, chat, &error).await,
-    };
+    let permissions = service.available_permissions();
+    if permissions.is_empty() {
+        bot.send_message(chat, ACCESS_DENIED).await?;
+        return Ok(());
+    }
     if chat.0 < 0 {
-        let open = InlineKeyboardButton::callback(OPEN, format!("menu:open:{}", chat.0));
-        bot.send_message(
-            chat,
-            "Routerbot\nOpen your own controls below. Replies are visible to the group.",
-        )
-        .reply_markup(InlineKeyboardMarkup::new([[open]]))
-        .await?;
+        let message = bot
+            .send_message(
+                chat,
+                "Routerbot\nOpen your own controls below. Replies are visible to the group.",
+            )
+            .await?;
+        if message.id.0 <= 0 {
+            return Err("Telegram returned no usable launcher message ID".into());
+        }
+        let open = InlineKeyboardButton::callback(OPEN, launcher_data(bot, chat, message.id)?);
+        bot.edit_message_reply_markup(chat, message.id)
+            .reply_markup(InlineKeyboardMarkup::new([[open]]))
+            .await?;
     } else {
         bot.send_message(chat, TITLE).reply_markup(home(user, &permissions)).await?;
     }
@@ -160,9 +176,10 @@ pub(super) async fn tap(
     let id = message.id();
     let user = query.from.id.0;
     let service = &state.command_service;
-    let Ok(permissions) = available(service).await else {
+    let permissions = service.available_permissions();
+    if permissions.is_empty() {
         return answer_callback(bot, query, ACCESS_DENIED, true).await;
-    };
+    }
     if Action::BUTTONS
         .iter()
         .any(|(item, permission, _, _)| *item == action && !permissions.contains(permission))

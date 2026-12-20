@@ -338,7 +338,7 @@ fn parse_callback(
         return Err(ACCESS_DENIED);
     }
     if data.starts_with("menu:") {
-        return menu::Action::parse(data, chat, user).map(Callback::Menu);
+        return menu::Action::parse(data, user).map(Callback::Menu);
     }
     if let Some((kind, rest)) = data.split_once(':')
         && matches!(kind, "stop" | "picker" | "rm" | "keep" | "remove-page" | "keep-page")
@@ -465,8 +465,15 @@ fn checked_callback(
     // A client can send callback data that was never offered on this message.
     let keyboard =
         keyboard.filter(|kb| has_button(kb, data)).ok_or("This button is no longer available.")?;
-    menu::check_owner(keyboard, chat, user)?;
+    menu::check_owner(keyboard, user)?;
     Ok(callback)
+}
+
+fn original_keyboard<'a>(message: &'a Message, me: &Me) -> Option<&'a InlineKeyboardMarkup> {
+    if message.forward_origin().is_some() || message.from.as_ref()?.id != me.id {
+        return None;
+    }
+    message.reply_markup()
 }
 
 async fn handle_callback(
@@ -488,13 +495,18 @@ async fn handle_callback(
     let message_id = message.id();
     let user_id = query.from.id.0;
     let data = query.data.as_deref().unwrap_or_default();
-    let keyboard = message
-        .regular_message()
-        .filter(|msg| {
-            msg.forward_origin().is_none()
-                && msg.from.as_ref().is_some_and(|author| author.id == me.id)
-        })
-        .and_then(Message::reply_markup);
+    let keyboard = message.regular_message().and_then(|msg| original_keyboard(msg, &me));
+    if data.starts_with(menu::LAUNCHER_PREFIX) {
+        let trusted_message =
+            message.regular_message().is_none() || keyboard.is_some_and(|kb| has_button(kb, data));
+        if message.chat().is_private()
+            || !trusted_message
+            || !menu::verified_launcher(&bot, chat_id, message_id, data)
+        {
+            return answer_callback(&bot, query, "This button is no longer available.", true).await;
+        }
+        return menu::tap(&bot, &me, query, &state, menu::Action::Open).await;
+    }
     let callback = match checked_callback(&state.access_policy, chat_id.0, user_id, data, keyboard)
     {
         Ok(callback) => callback,
