@@ -176,7 +176,11 @@ impl View {
         }
         text.push_str(&counts.join(" · "));
         if self.filter == Filter::Completed && !rows.is_empty() {
-            rows.sort_by_key(|row| std::cmp::Reverse(row.size_bytes()));
+            // Known sizes descend through zero, then unknowns retain their original order.
+            rows.sort_by_key(|row| match row.size_bytes() {
+                Some(bytes) => (false, std::cmp::Reverse(bytes)),
+                None => (true, std::cmp::Reverse(0)),
+            });
             text.push_str("\nCompleted · largest first");
         }
         let pages = rows.len().div_ceil(PAGE_SIZE).max(1);
@@ -320,7 +324,7 @@ mod tests {
 
     #[test]
     fn completed_sorts_before_paging_and_preserves_ties_and_other_views() {
-        let rows: Vec<_> = [None, Some(0), Some(1), Some(3), Some(3), Some(4), Some(1 << 40)]
+        let rows: Vec<_> = [None, Some(0), Some(1), Some(3), Some(3), Some(4), Some(1 << 40), None]
             .into_iter()
             .enumerate()
             .map(|(n, size)| {
@@ -332,9 +336,11 @@ mod tests {
         let first = click(&all, "Completed").render(&rows);
         assert!(first.text.contains("1. Item 6\ncompleted · 100% · 1.0 TiB"));
         assert!(first.text.contains("3. Item 3") && first.text.contains("4. Item 4"));
+        assert!(!first.text.contains("Item 0") && !first.text.contains("Item 7"));
         let last = click(&first, "Next").render(&rows);
         assert!(last.text.contains("6. Item 1\ncompleted · 100% · 0 B"));
         assert!(last.text.contains("7. Item 0"));
+        assert!(last.text.contains("8. Item 7"));
         assert_eq!(click(&last, "Refresh").render(&rows).text, last.text);
     }
 
