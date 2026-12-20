@@ -42,7 +42,7 @@ fn filters_startup_details_and_rejects_unknown_targets() {
     let output = check("stderr", "trace", path);
     assert!(output.status.success());
     assert_summary(&String::from_utf8(output.stderr).unwrap());
-    assert!(check("stderr", "warn", path).stderr.is_empty());
+    assert_eq!(check("stderr", "warn", path).stderr, b"");
     assert!(!check("unknown", "info", path).status.success());
 }
 
@@ -57,7 +57,7 @@ fn syslog_sends_one_datagram_and_falls_back_when_unavailable() {
     listener.set_nonblocking(true).unwrap();
     let output = check("syslog", "info", &path);
     assert!(output.status.success());
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, b"");
     let mut buffer = [0; 1024];
     let len = listener.recv(&mut buffer).unwrap();
     let message = std::str::from_utf8(&buffer[..len]).unwrap();
