@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 const TELEGRAM_MESSAGE_LIMIT: usize = 4096;
 
-fn format_help(available: &[Permission]) -> String {
+pub(super) fn format_help(available: &[Permission], group_username: Option<&str>) -> String {
     let mut text = String::from("Routerbot commands");
     for permission in available {
         let line = match permission {
@@ -15,6 +15,9 @@ fn format_help(available: &[Permission]) -> String {
             Permission::ViewStatus => "/status — show system status",
             Permission::ListDownloads => {
                 "/downloads — browse downloads and tap a number for actions"
+            }
+            Permission::AddTorrent if group_username.is_some() => {
+                "/add <magnet-or-url> — add a download"
             }
             Permission::AddTorrent => {
                 "/add <magnet-or-url> — or send a magnet or .torrent document"
@@ -31,7 +34,13 @@ fn format_help(available: &[Permission]) -> String {
             Permission::RestartWorkload => continue,
         };
         text.push('\n');
-        text.push_str(line);
+        if let Some(username) = group_username {
+            let (command, description) =
+                line.split_once(' ').expect("help lines include a description");
+            write!(text, "{command}@{username} {description}").unwrap();
+        } else {
+            text.push_str(line);
+        }
     }
     text
 }
@@ -43,7 +52,7 @@ fn format_help(available: &[Permission]) -> String {
 #[must_use]
 pub fn format_command_response(response: &CommandResponse) -> String {
     let text = match response {
-        CommandResponse::Help { available } => format_help(available),
+        CommandResponse::Help { available } => format_help(available, None),
         CommandResponse::Status { device_uptime, downloads } => {
             let mut text = String::from("Routerbot is running.");
             match device_uptime {

@@ -17,7 +17,8 @@ use teloxide::{
     },
     prelude::{Bot, CallbackQuery, Dispatcher, Message, Requester},
     types::{
-        InlineKeyboardButton, InlineKeyboardButtonKind, InlineKeyboardMarkup, Me, MessageId, Update,
+        Chat, InlineKeyboardButton, InlineKeyboardButtonKind, InlineKeyboardMarkup, Me, MessageId,
+        Update, User,
     },
 };
 
@@ -127,6 +128,39 @@ fn handler_tree() -> UpdateHandler<HandlerError> {
         .branch(Update::filter_callback_query().endpoint(handle_callback))
 }
 
+fn addressed_to(text: &str, username: &str) -> bool {
+    text.split(char::is_whitespace)
+        .next()
+        .and_then(|head| head.strip_prefix('/'))
+        .and_then(|head| head.split_once('@'))
+        .is_some_and(|(name, target)| !name.is_empty() && target.eq_ignore_ascii_case(username))
+}
+
+async fn group_access(
+    bot: &Bot,
+    me: &Me,
+    policy: &TelegramAccessPolicy,
+    chat: &Chat,
+    user: &User,
+) -> bool {
+    if !(chat.is_group() || chat.is_supergroup())
+        || me.can_read_all_group_messages
+        || user.is_bot
+        || !policy.is_allowed(chat.id.0, Some(user.id.0))
+    {
+        return false;
+    }
+    if !policy.requires_membership(chat.id.0) {
+        return true;
+    }
+    // A public supergroup can be viewed by people who have not joined.
+    let Ok(member) = bot.get_chat_member(chat.id, user.id).await else {
+        log::warn!("Could not verify Telegram group membership. Access denied.");
+        return false;
+    };
+    member.user.id == user.id && member.kind.is_present()
+}
+
 async fn handle_message(
     bot: Bot,
     me: Me,
@@ -134,7 +168,18 @@ async fn handle_message(
     state: Arc<RuntimeState>,
 ) -> HandlerResult {
     let user_id = message.from.as_ref().map(|user| user.id.0);
-    let allowed = state.access_policy.is_allowed(message.chat.id.0, user_id);
+    let allowed = if message.chat.is_private() {
+        state.access_policy.is_allowed(message.chat.id.0, user_id)
+    } else {
+        let Some(sender) = message.from.as_ref() else { return Ok(()) };
+        if message.sender_chat.is_some()
+            || !message.text().is_some_and(|text| addressed_to(text, me.username()))
+            || !group_access(&bot, &me, &state.access_policy, &message.chat, sender).await
+        {
+            return Ok(());
+        }
+        true
+    };
     if let Some(document) = message.document() {
         if !upload::is_torrent(document.file_name.as_deref()) {
             return Ok(());
@@ -156,6 +201,7 @@ async fn handle_message(
             BotCommand::AddTorrent { source },
             View::default(),
             &state.command_service,
+            None,
         )
         .await;
     }
@@ -166,7 +212,12 @@ async fn handle_message(
         Ok(Some(command)) => command,
         Ok(None) => return Ok(()),
         Err(error) => {
-            bot.send_message(message.chat.id, error.to_string()).await?;
+            let reply = if message.chat.is_private() {
+                error.to_string()
+            } else {
+                format!("Invalid command or arguments. See /help@{}.", me.username())
+            };
+            bot.send_message(message.chat.id, reply).await?;
             return Ok(());
         }
     };
@@ -209,7 +260,9 @@ async fn handle_message(
         return ask_confirmation(&bot, &state, message.chat.id, user, command).await;
     }
 
-    execute_and_reply(&bot, message.chat.id, command, view, &state.command_service).await
+    let group_username = (!message.chat.is_private()).then(|| me.username());
+    execute_and_reply(&bot, message.chat.id, command, view, &state.command_service, group_username)
+        .await
 }
 
 async fn ask_confirmation(
@@ -398,6 +451,7 @@ fn checked_callback(
 
 async fn handle_callback(
     bot: Bot,
+    me: Me,
     query: CallbackQuery,
     state: Arc<RuntimeState>,
 ) -> HandlerResult {
@@ -405,6 +459,11 @@ async fn handle_callback(
         answer_callback(&bot, query, "Confirmation is no longer available.", true).await?;
         return Ok(());
     };
+    if !message.chat().is_private()
+        && !group_access(&bot, &me, &state.access_policy, message.chat(), &query.from).await
+    {
+        return answer_callback(&bot, query, ACCESS_DENIED, true).await;
+    }
     let chat_id = message.chat().id;
     let message_id = message.id();
     let user_id = query.from.id.0;
@@ -541,8 +600,12 @@ async fn execute_and_reply(
     command: BotCommand,
     view: View,
     command_service: &CommandService,
+    group_username: Option<&str>,
 ) -> HandlerResult {
     let text = match command_service.execute(command).await {
+        Ok(CommandResponse::Help { available }) => {
+            crate::format::format_help(&available, group_username)
+        }
         Ok(CommandResponse::Downloads(downloads)) => {
             let page = view.render(&downloads);
             bot.send_message(chat_id, page.text).reply_markup(page.keyboard).await?;
@@ -656,3 +719,6 @@ mod tests {
 
 #[cfg(test)]
 mod stop_tests;
+
+#[cfg(test)]
+mod group_tests;

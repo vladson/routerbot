@@ -12,7 +12,9 @@ The current configuration boundary validates the top-level deployment shape:
 - `bot.token_env` must name an environment variable and must not contain a token value.
 - `auth.allow_chats` contains signed Telegram chat identifiers and
   `auth.allow_users` contains unsigned Telegram user identifiers. A caller is
-  allowed when either identifier matches; negative user identifiers are invalid.
+  allowed in private chat when either identifier matches.
+- `auth.groups` grants access to individual groups independently of private chats.
+  See [Telegram groups](#telegram-groups) for migration and setup.
 - `adapters` contains typed, named adapter instances. The Keenetic runtime supports
   `transmission.rpc` and `keenetic.local`. The latter accepts an absolute `ndmc_path`
   and defaults to `/bin/ndmc`.
@@ -75,6 +77,70 @@ cargo run --bin routerbot
 ```
 
 Send `/downloads` in a private chat with the bot to verify the full path.
+
+## Telegram groups
+
+**Migration** — Existing private permissions stay unchanged. Group IDs in
+`auth.allow_chats` and users in the top-level `auth.allow_users` no longer
+authorize group actions. Add an explicit entry under `auth.groups` for each
+trusted group or supergroup. Use the discussion group ID for a linked channel.
+
+1. In [BotFather](https://t.me/BotFather), select the bot with `/setjoingroups`
+   and enable group joining. Use `/setprivacy` and verify **Enable** is selected.
+   Add the bot as an ordinary member with permission to send messages. If you
+   changed privacy mode, remove and re-add the bot. Telegram administrators
+   receive all messages even with [privacy mode](https://core.telegram.org/bots/features#privacy-mode)
+   enabled. Routerbot ignores group actions when its startup bot profile reports
+   disabled privacy mode.
+2. To identify the group, stop the existing poller temporarily. Send
+   `/help@ExampleBot` using the actual bot username from each account you want
+   to identify. On a trusted workstation with the token already in the
+   environment, run the following once. It prints only the negative group ID
+   and positive sender ID for matching commands. Keep these values private.
+
+   ```sh
+   python3 - <<'PY'
+   import json, os, urllib.request
+   base = "https://api.telegram.org/bot" + os.environ["ROUTERBOT_TELEGRAM_TOKEN"]
+   with urllib.request.urlopen(base + "/getUpdates", timeout=15) as response:
+       for update in json.load(response)["result"]:
+           msg = update.get("message", {})
+           chat = msg.get("chat", {})
+           if (chat.get("type") in ("group", "supergroup")
+                   and msg.get("text", "").startswith("/help@")
+                   and "sender_chat" not in msg and "from" in msg):
+               print(chat["id"], msg["from"]["id"])
+   PY
+   ```
+
+3. Merge the relevant entry into the existing `auth` section. Replace these
+   synthetic IDs. Each group must use exactly one access mode.
+
+   ```yaml
+   auth:
+     groups:
+       - chat_id: -1000000000001
+         all_members: true
+       - chat_id: -1000000000002
+         allow_users: [101, 102]
+   ```
+
+   Both modes grant **every enabled command**, including stop, removal, rescan
+   and reboot. In all-member mode Routerbot checks current membership on every
+   command and button tap. If Telegram cannot verify membership, access is
+   denied. Telegram [only guarantees this lookup for administrators](https://core.telegram.org/bots/api#getchatmember).
+   If it fails for an ordinary bot, use explicit IDs. These grants are checked
+   by sender ID without a membership lookup. Remove them when access should end.
+4. Check the configuration with `routerbot --check-config --config PATH` and
+   restart the poller. Send `/help@ExampleBot` from an authorized account and
+   check that the reply lists addressed commands. Test a second member in
+   all-member mode. With an explicit list, an unlisted sender should receive
+   no reply. Bare `/help` and commands for other bots should also be ignored.
+
+Use `/downloads@ExampleBot` to browse and `/add@ExampleBot <magnet-or-url>`
+to add a download. Unsolicited documents, standalone magnets, ordinary replies,
+anonymous administrators and channel posts are ignored. Only the requester can
+confirm their action. **All group members can see commands and replies.**
 
 ## Telegram Commands
 

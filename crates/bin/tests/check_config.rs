@@ -140,3 +140,24 @@ fn validates_telegram_bindings_without_requiring_a_live_interface() {
     assert!(check_yaml(&yaml).status.success());
     assert!(!check_yaml(&yaml.replace("192.0.2.10", "bad-address")).status.success());
 }
+
+#[test]
+fn group_permissions_are_explicit_and_unambiguous() {
+    let check = |groups: &str| {
+        let yaml = format!(
+            "bot: {{kind: telegram, mode: long_polling, token_env: ROUTERBOT_TELEGRAM_TOKEN}}\nauth:\n  groups: [{groups}]\nadapters: {{}}\ncapabilities: {{}}"
+        );
+        check_yaml(&yaml).status.success()
+    };
+    assert!(check("{chat_id: -10, all_members: true}, {chat_id: -20, allow_users: [7]}"));
+    for invalid in [
+        "{chat_id: -10}",
+        "{chat_id: 10, all_members: true}",
+        "{chat_id: -10, allow_users: [0]}",
+        "{chat_id: -10, allow_users: [7, 7]}",
+        "{chat_id: -10, all_members: true, allow_users: [7]}",
+        "{chat_id: -10, all_members: true}, {chat_id: -10, allow_users: [7]}",
+    ] {
+        assert!(!check(invalid), "{invalid}");
+    }
+}

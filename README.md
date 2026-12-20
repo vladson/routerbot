@@ -33,8 +33,10 @@ commands, filtering and confirmation behavior.
 
 Start with a private Telegram chat. Create a bot with [BotFather](https://t.me/BotFather),
 protect its token, and add your numeric Telegram user ID to `auth.allow_users`.
-Empty allowlists deny everyone. **An allowed chat grants access to every
-member**, even when `allow_users` is also set. Run only one poller per token.
+Empty allowlists deny everyone. To share the bot, configure
+[Telegram group access](docs/configuration.md#telegram-groups) separately.
+Each trusted group can grant all enabled commands to every member or to selected
+users. Run only one poller per token.
 See [security considerations](docs/security.md).
 
 ## Kubernetes quick start
