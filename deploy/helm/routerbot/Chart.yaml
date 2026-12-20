@@ -2,7 +2,7 @@ apiVersion: v2
 name: routerbot
 description: Telegram long polling with optional Transmission download management
 type: application
-version: 0.4.0
-appVersion: "0.4.0"
+version: 0.4.1
+appVersion: "0.4.1"
 sources:
   - https://github.com/vladson/routerbot

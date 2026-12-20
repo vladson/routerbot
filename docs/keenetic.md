@@ -27,16 +27,29 @@ little-endian MIPS and that the dependency graph does not contain `ring`, then w
 Open the **ci** workflow for a pull request or main commit and download
 **routerbot-keenetic-mipsel** from its artifacts. Extract the archive to obtain
 the Entware package. The job checks the static MIPS executable and runs
-`--version` under emulation. Installation, router permissions and native
+`--version` under emulation. It also checks the Entware tar archive layout
+and compares the packaged binary with the tested executable. Router permissions and native
 DLNA behavior still require testing on physical hardware.
 
 ## Install
 
-Copy the package to the router and install it without automatically starting the
-service:
+Use 0.4.1 or later. The 0.4.0 IPK used an incompatible archive format and
+Entware reports it as malformed. Check that `/opt/bin/opkg print-architecture`
+includes `mipsel-3.4_kn`. Download into a fresh directory on the router.
+Installation does not start the service.
 
 ```sh
-/opt/bin/opkg install ./routerbot_0.4.0_mipsel-3.4_kn.ipk
+release=https://github.com/vladson/routerbot/releases/download/v0.4.1
+wget "$release/routerbot_0.4.1_mipsel-3.4_kn.ipk" &&
+wget "$release/SHA256SUMS" &&
+sha256sum -c SHA256SUMS &&
+/opt/bin/opkg install ./routerbot_0.4.1_mipsel-3.4_kn.ipk
+```
+
+After a successful first install, create the environment file. On upgrades
+keep your existing file.
+
+```sh
 cp /opt/etc/routerbot/routerbot.env.example /opt/etc/routerbot/routerbot.env
 chmod 600 /opt/etc/routerbot/routerbot.env
 ```

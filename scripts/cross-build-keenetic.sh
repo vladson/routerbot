@@ -76,11 +76,14 @@ cp "${project_root}/packaging/keenetic/conffiles" "${stage}/control/conffiles"
 printf '2.0\n' >"${stage}/debian-binary"
 
 export COPYFILE_DISABLE=1
-tar -C "${stage}/control" -czf "${stage}/control.tar.gz" .
-tar -C "${stage}/data" -czf "${stage}/data.tar.gz" .
-(
-    cd "${stage}"
-    ar r "${package}" debian-binary control.tar.gz data.tar.gz
-)
+owner=(--format=ustar --numeric-owner --owner=0 --group=0)
+if tar --version | grep -q bsdtar; then
+    owner=(--format=ustar --numeric-owner --uid 0 --gid 0)
+fi
+tar "${owner[@]}" -czf "${stage}/control.tar.gz" -C "${stage}/control" .
+tar "${owner[@]}" -czf "${stage}/data.tar.gz" -C "${stage}/data" .
+tar "${owner[@]}" -czf "${package}" -C "${stage}" \
+    ./debian-binary ./data.tar.gz ./control.tar.gz
+bash "${project_root}/scripts/check-keenetic-ipk.sh" "${package}" "${binary}"
 
 echo "Created ${package}"
