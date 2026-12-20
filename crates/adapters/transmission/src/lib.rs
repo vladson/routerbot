@@ -1,6 +1,7 @@
 //! Transmission legacy and JSON-RPC adapters for Routerbot.
 
 mod json_rpc;
+mod storage;
 pub use json_rpc::JsonRpcAdapter;
 
 use std::{fmt::Display, time::Duration};
@@ -108,6 +109,10 @@ fn http_client(
 }
 
 impl DownloadControl for TransmissionRpcAdapter {
+    fn storage(&self) -> BoxFuture<'_, routerbot_app::DownloadStorage> {
+        Box::pin(storage::legacy(&self.client))
+    }
+
     fn add(&self, source: TorrentSource) -> BoxFuture<'_, Result<DownloadId, AppError>> {
         Box::pin(async move {
             let response =
@@ -538,13 +543,38 @@ mod tests {
     }
 
     fn rpc_server(success_body: &str) -> (String, thread::JoinHandle<Vec<String>>) {
+        let body = success_body.to_owned();
+        rpc_server_with(1, move |_| body.clone())
+    }
+
+    pub(super) fn rpc_server_with(
+        calls: usize,
+        reply: impl Fn(&str) -> String + Send + 'static,
+    ) -> (String, thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("mock listener should bind");
         let address = listener.local_addr().expect("mock address should be available");
-        let success_body = success_body.to_owned();
+        listener.set_nonblocking(true).unwrap();
         let server = thread::spawn(move || {
-            let mut requests = Vec::with_capacity(2);
-            for attempt in 0..2 {
-                let (mut stream, _) = listener.accept().expect("mock request should arrive");
+            let mut requests = Vec::with_capacity(calls + 1);
+            let limit = Duration::from_secs(5);
+            for attempt in 0..=calls {
+                let deadline = std::time::Instant::now() + limit;
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                std::time::Instant::now() < deadline,
+                                "missing RPC request {attempt}"
+                            );
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(err) => panic!("accept failed: {err}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(limit)).unwrap();
+                stream.set_write_timeout(Some(limit)).unwrap();
                 requests.push(read_http_request(&mut stream));
                 if attempt == 0 {
                     stream
@@ -553,6 +583,8 @@ mod tests {
                         )
                         .expect("session response should be written");
                 } else {
+                    let success_body =
+                        reply(requests.last().unwrap().split_once("\r\n\r\n").unwrap().1);
                     let response = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         success_body.len(),

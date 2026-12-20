@@ -6,7 +6,7 @@ use routerbot_core::{
     DownloadId, DownloadStatus, MediaRescanResult, TorrentSource, WorkloadStatus, WorkloadTarget,
 };
 
-use crate::AppError;
+use crate::{AppError, DownloadStorage};
 
 /// A boxed future returned by object-safe capability traits.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -18,6 +18,11 @@ pub trait DownloadControl: Send + Sync {
 
     /// Lists current downloads.
     fn list(&self) -> BoxFuture<'_, Result<Vec<DownloadStatus>, AppError>>;
+
+    /// Reports destination space when the backend supports it.
+    fn storage(&self) -> BoxFuture<'_, DownloadStorage> {
+        Box::pin(async { DownloadStorage::default() })
+    }
 
     /// Stops a download.
     fn stop(&self, id: DownloadId) -> BoxFuture<'_, Result<(), AppError>>;

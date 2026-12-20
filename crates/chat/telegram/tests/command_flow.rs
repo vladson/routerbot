@@ -2,7 +2,7 @@
 
 use routerbot_app::{
     AppError, AuthzService, BoxFuture, CapabilityRegistry, CommandResponse, CommandService,
-    DownloadControl,
+    DownloadControl, DownloadStorage, StatusReading, StorageSpace,
 };
 use routerbot_chat_telegram::{TelegramCommand, format_command_response};
 use routerbot_core::{DownloadId, Permission, TorrentSource};
@@ -21,6 +21,18 @@ impl DownloadControl for MockDownloads {
 
     fn list(&self) -> BoxFuture<'_, Result<Vec<routerbot_core::DownloadStatus>, AppError>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn storage(&self) -> BoxFuture<'_, DownloadStorage> {
+        Box::pin(async {
+            DownloadStorage {
+                destination: StatusReading::Available(StorageSpace {
+                    free_bytes: 5 << 30,
+                    total_bytes: Some(50 << 30),
+                }),
+                incomplete: StatusReading::Unavailable,
+            }
+        })
     }
 
     fn stop(&self, _id: DownloadId) -> BoxFuture<'_, Result<(), AppError>> {
@@ -104,7 +116,15 @@ async fn help_and_status_reflect_the_configured_download_permissions() {
         let result = service.execute(parsed.into_bot_command().unwrap()).await.unwrap();
         let text = format_command_response(&result);
         if input == "/status" {
-            assert_eq!(text, "Routerbot is running.\n\n📦 Downloads · 0");
+            assert_eq!(
+                text,
+                concat!(
+                    "Routerbot is running.\n\n📦 Downloads · 0",
+                    "\n\n💾 Download storage\n5.0 GiB free of 50.0 GiB",
+                    "\n█████████░ 90.0% used\n⚠️ Low disk space",
+                    "\n\n💾 Incomplete downloads unavailable."
+                )
+            );
         } else {
             assert!(text.contains("/downloads"));
             assert!(text.contains("/stop [download-id]"));

@@ -1,7 +1,7 @@
 //! User-facing Telegram message formatting.
 
 use crate::downloads::{STATES, View, format_state};
-use routerbot_app::{AppError, CommandResponse, StatusReading};
+use routerbot_app::{AppError, CommandResponse, StatusReading, StorageSpace};
 use routerbot_core::{BotCommand, Permission};
 use std::fmt::Write as _;
 
@@ -53,7 +53,7 @@ pub(super) fn format_help(available: &[Permission], group_username: Option<&str>
 pub fn format_command_response(response: &CommandResponse) -> String {
     let text = match response {
         CommandResponse::Help { available } => format_help(available, None),
-        CommandResponse::Status { device_uptime, downloads } => {
+        CommandResponse::Status { device_uptime, downloads, storage } => {
             let mut text = String::from("Routerbot is running.");
             match device_uptime {
                 StatusReading::Available(uptime) => {
@@ -74,6 +74,8 @@ pub fn format_command_response(response: &CommandResponse) -> String {
                 StatusReading::Unavailable => text.push_str("\nDownload status unavailable."),
                 StatusReading::Omitted => {}
             }
+            write_storage(&mut text, "Download storage", &storage.destination);
+            write_storage(&mut text, "Incomplete downloads", &storage.incomplete);
             text
         }
         CommandResponse::Downloads(downloads) => View::default().render(downloads).text,
@@ -97,6 +99,55 @@ pub fn format_command_response(response: &CommandResponse) -> String {
         CommandResponse::DeviceRebootStarted => "Device reboot started.".to_owned(),
     };
     truncate_utf16(text, TELEGRAM_MESSAGE_LIMIT)
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let bytes = u128::from(bytes);
+    let mut unit = 1024;
+    for label in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
+        let tenths = (bytes * 10 + unit / 2) / unit;
+        if tenths < 10_240 {
+            return format!("{}.{} {label}", tenths / 10, tenths % 10);
+        }
+        unit *= 1024;
+    }
+    unreachable!("all u64 values fit in EiB")
+}
+
+fn write_storage(text: &mut String, label: &str, reading: &StatusReading<StorageSpace>) {
+    let space = match reading {
+        StatusReading::Omitted => return,
+        StatusReading::Unavailable => {
+            write!(text, "\n\n💾 {label} unavailable.").unwrap();
+            return;
+        }
+        StatusReading::Available(space) => space,
+    };
+    write!(text, "\n\n💾 {label}\n{} free", format_bytes(space.free_bytes)).unwrap();
+    let mut low = space.free_bytes == 0;
+    if let Some(total) = space.total_bytes.filter(|&n| n > 0 && n >= space.free_bytes) {
+        write!(text, " of {}", format_bytes(total)).unwrap();
+        let free = u128::from(space.free_bytes);
+        let capacity = u128::from(total);
+        low = free * 10 <= capacity;
+        let used = ((capacity - free) * 1000 + capacity / 2) / capacity;
+        let filled = usize::try_from((used + 50) / 100).unwrap();
+        write!(
+            text,
+            "\n{}{} {}.{}% used",
+            "█".repeat(filled),
+            "░".repeat(10 - filled),
+            used / 10,
+            used % 10
+        )
+        .unwrap();
+    }
+    if low {
+        text.push_str("\n⚠️ Low disk space");
+    }
 }
 
 fn format_duration(duration: std::time::Duration) -> String {
@@ -211,6 +262,7 @@ mod tests {
     #[test]
     fn status_orders_counts_and_keeps_partial_results() {
         let response = CommandResponse::Status {
+            storage: routerbot_app::DownloadStorage::default(),
             device_uptime: StatusReading::Unavailable,
             downloads: StatusReading::Available(
                 [(DownloadState::Completed, 20), (DownloadState::Seeding, 1)].into(),
@@ -221,6 +273,7 @@ mod tests {
             "Routerbot is running.\nDevice uptime unavailable.\n\n📦 Downloads · 21\n1 seeding\n20 completed"
         );
         let response = CommandResponse::Status {
+            storage: routerbot_app::DownloadStorage::default(),
             device_uptime: StatusReading::Available(std::time::Duration::from_mins(1)),
             downloads: StatusReading::Unavailable,
         };
@@ -231,8 +284,38 @@ mod tests {
     }
 
     #[test]
+    fn storage_formats_binary_units_and_warns_only_at_the_threshold() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1024), "1.0 KiB");
+        assert_eq!(format_bytes(3 << 39), "1.5 TiB");
+        assert_eq!(format_bytes(u64::MAX), "16.0 EiB");
+        for (free_bytes, total_bytes, low) in [
+            (0, None, true),
+            (99, Some(1000), true),
+            (100, Some(1000), true),
+            (101, Some(1000), false),
+            (100, Some(0), false),
+            (100, Some(90), false),
+            (u64::MAX, Some(u64::MAX), false),
+        ] {
+            let mut text = String::new();
+            write_storage(
+                &mut text,
+                "Storage",
+                &StatusReading::Available(StorageSpace { free_bytes, total_bytes }),
+            );
+            assert_eq!(text.contains("Low disk space"), low);
+            assert_eq!(
+                text.contains("% used"),
+                total_bytes.is_some_and(|n| n >= free_bytes && n > 0)
+            );
+        }
+    }
+
+    #[test]
     fn formats_device_uptime() {
         let response = CommandResponse::Status {
+            storage: routerbot_app::DownloadStorage::default(),
             device_uptime: StatusReading::Available(std::time::Duration::from_secs(62_055)),
             downloads: StatusReading::Omitted,
         };

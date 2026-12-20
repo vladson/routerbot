@@ -33,6 +33,11 @@ impl RpcResponseArgument for SessionSet {}
 pub struct SessionGet {
     pub blocklist_enabled: bool,
     pub download_dir: String,
+    /// Whether the daemon stages incomplete downloads separately.
+    #[serde(default)]
+    pub incomplete_dir_enabled: bool,
+    /// Optional staging directory reported by the daemon.
+    pub incomplete_dir: Option<String>,
     pub encryption: String,
     pub peer_port: i32,
     pub rpc_version: i32,
@@ -72,6 +77,9 @@ impl RpcResponseArgument for BlocklistUpdate {}
 pub struct FreeSpace {
     pub path: String,
     pub size_bytes: i64,
+    /// Capacity is absent on older daemons.
+    #[serde(alias = "total_size")]
+    pub total_size: Option<i64>,
 }
 impl RpcResponseArgument for FreeSpace {}
 

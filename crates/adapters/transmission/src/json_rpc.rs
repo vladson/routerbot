@@ -33,7 +33,7 @@ impl JsonRpcAdapter {
         Ok(Self { endpoint, client, session: Mutex::default() })
     }
 
-    async fn call(&self, method: &str, params: Value) -> Result<Value, AppError> {
+    pub(super) async fn call(&self, method: &str, params: Value) -> Result<Value, AppError> {
         // Each HTTP request carries exactly one call and its own response.
         let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
         let send = |session: Option<HeaderValue>| {
@@ -84,6 +84,10 @@ struct Listing {
 }
 
 impl DownloadControl for JsonRpcAdapter {
+    fn storage(&self) -> BoxFuture<'_, routerbot_app::DownloadStorage> {
+        Box::pin(super::storage::json_rpc(self))
+    }
+
     fn add(&self, source: TorrentSource) -> BoxFuture<'_, Result<DownloadId, AppError>> {
         Box::pin(async move {
             let params = serde_json::to_value(add_arguments(source)?)
