@@ -67,7 +67,7 @@ mounts no Kubernetes API credentials and grants no workload permissions.
 kubectl config current-context
 helm upgrade --install routerbot oci://ghcr.io/vladson/charts/routerbot \
   --namespace "$NAMESPACE" --values "$VALUES" \
-  --version 0.4.1 --atomic --wait --timeout 5m
+  --version 0.4.2 --atomic --wait --timeout 5m
 kubectl -n "$NAMESPACE" rollout status deployment/routerbot
 ```
 

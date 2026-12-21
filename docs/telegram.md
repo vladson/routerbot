@@ -1,4 +1,4 @@
-# Telegram rollout for Routerbot 0.4.1
+# Telegram rollout for Routerbot 0.4.2
 
 Routerbot polls Telegram from your own host. Choose one installation per bot
 token. The bot needs outbound HTTPS and no inbound listener.
@@ -19,13 +19,13 @@ token. The bot needs outbound HTTPS and no inbound listener.
 ## Install one target
 
 - **Keenetic** — Download the MIPS little-endian Entware package from the
-  [release](https://github.com/vladson/routerbot/releases/tag/v0.4.1).
+  [release](https://github.com/vladson/routerbot/releases/tag/v0.4.2).
   Follow the [installation steps](keenetic.md#install). On upgrade, preserve
   the existing environment file and skip copying the example. For optional
   [VPN binding](keenetic.md#optional-telegram-vpn-binding), check the source
   address and device with `ip addr` and `ip rule show` before starting.
 - **Kubernetes** — [Prepare the Secrets](kubernetes.md#prepare-configuration)
-  and [install chart 0.4.1](kubernetes.md#install-and-verify). Check any
+  and [install chart 0.4.2](kubernetes.md#install-and-verify). Check any
   image tag or digest override so it selects the intended release.
 
 ## Check access and recovery
