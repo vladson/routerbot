@@ -5,7 +5,7 @@ use routerbot_app::CommandService;
 use routerbot_core::{DownloadId, DownloadState, DownloadStatus, Permission};
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 
-use crate::format::truncate_utf16;
+use crate::format::{format_bytes, truncate_utf16};
 
 const PAGE_SIZE: usize = 5;
 pub(super) const STATES: [DownloadState; 7] = [
@@ -175,6 +175,14 @@ impl View {
             }
         }
         text.push_str(&counts.join(" · "));
+        if self.filter == Filter::Completed && !rows.is_empty() {
+            // Known sizes descend through zero, then unknowns retain their original order.
+            rows.sort_by_key(|row| match row.size_bytes() {
+                Some(bytes) => (false, std::cmp::Reverse(bytes)),
+                None => (true, std::cmp::Reverse(0)),
+            });
+            text.push_str("\nCompleted · largest first");
+        }
         let pages = rows.len().div_ceil(PAGE_SIZE).max(1);
         let view = Self { page: self.page.min(pages - 1), ..self };
         let start = view.page * PAGE_SIZE;
@@ -231,6 +239,9 @@ impl View {
         };
         let mut text = display_name(download);
         write_status(&mut text, download);
+        if download.size_bytes().is_none() {
+            text.push_str("\nSize unavailable");
+        }
         let hash = id.as_str();
         write!(text, "\n#{hash}").unwrap();
         let mut actions = Vec::new();
@@ -253,6 +264,9 @@ impl View {
 fn write_status(text: &mut String, download: &DownloadStatus) {
     write!(text, "\n{} · {}%", format_state(download.state()), download.progress_percent())
         .unwrap();
+    if let Some(size) = download.size_bytes() {
+        write!(text, " · {}", format_bytes(size)).unwrap();
+    }
     for (arrow, rate) in [
         ("↓", download.download_rate_bytes_per_second()),
         ("↑", download.upload_rate_bytes_per_second()),
@@ -273,27 +287,6 @@ pub(super) const fn format_state(state: DownloadState) -> &'static str {
         DownloadState::Stopped => "stopped",
         DownloadState::Error => "error",
     }
-}
-
-fn format_bytes(bytes: u64) -> String {
-    const KIB: u64 = 1024;
-    const MIB: u64 = KIB * 1024;
-    const GIB: u64 = MIB * 1024;
-    if bytes >= GIB {
-        format_unit(bytes, GIB, "GiB")
-    } else if bytes >= MIB {
-        format_unit(bytes, MIB, "MiB")
-    } else if bytes >= KIB {
-        format_unit(bytes, KIB, "KiB")
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-fn format_unit(bytes: u64, unit: u64, suffix: &str) -> String {
-    let whole = bytes / unit;
-    let tenths = (bytes % unit) * 10 / unit;
-    format!("{whole}.{tenths} {suffix}")
 }
 
 #[cfg(test)]
@@ -327,6 +320,28 @@ mod tests {
         };
         assert!(data.len() <= 64);
         View::parse(data).unwrap()
+    }
+
+    #[test]
+    fn completed_sorts_before_paging_and_preserves_ties_and_other_views() {
+        let rows: Vec<_> = [None, Some(0), Some(1), Some(3), Some(3), Some(4), Some(1 << 40), None]
+            .into_iter()
+            .enumerate()
+            .map(|(n, size)| {
+                row(n, &format!("Item {n}"), DownloadState::Completed).with_size_bytes(size)
+            })
+            .collect();
+        let all = View::default().render(&rows);
+        assert!(all.text.contains("1. Item 0"));
+        let first = click(&all, "Completed").render(&rows);
+        assert!(first.text.contains("1. Item 6\ncompleted · 100% · 1.0 TiB"));
+        assert!(first.text.contains("3. Item 3") && first.text.contains("4. Item 4"));
+        assert!(!first.text.contains("Item 0") && !first.text.contains("Item 7"));
+        let last = click(&first, "Next").render(&rows);
+        assert!(last.text.contains("6. Item 1\ncompleted · 100% · 0 B"));
+        assert!(last.text.contains("7. Item 0"));
+        assert!(last.text.contains("8. Item 7"));
+        assert_eq!(click(&last, "Refresh").render(&rows).text, last.text);
     }
 
     #[test]

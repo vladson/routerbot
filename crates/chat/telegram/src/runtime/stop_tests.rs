@@ -213,6 +213,35 @@ async fn removal_confirmation_preserves_the_requested_file_choice() {
 }
 
 #[tokio::test]
+async fn completed_card_and_removal_follow_the_largest_hash() {
+    let mock = MockDownloads::default();
+    let service = mock.service(&[Permission::ListDownloads, Permission::RemoveDownload]);
+    let policy = TelegramAccessPolicy::new([1], []);
+    let rows = [
+        row(1, DownloadState::Completed),
+        row(2, DownloadState::Completed).with_size_bytes(Some(3 << 29)),
+    ];
+    let view = View::parse("downloads:Completed:0").unwrap();
+    let list = view.render(&rows);
+    let select = button(&list.keyboard, "1");
+    let Callback::Details(origin, id) =
+        checked_callback(&policy, 1, 42, &select, Some(&list.keyboard)).unwrap()
+    else {
+        panic!("expected details")
+    };
+    assert_eq!(&id, rows[1].id());
+    let card = origin.details(&rows, &id, 42, &service);
+    assert!(card.text.contains("1.5 GiB"));
+    let remove = button(&card.keyboard, "Remove");
+    assert_eq!(
+        checked_callback(&policy, 1, 42, &remove, Some(&card.keyboard)),
+        Ok(Callback::Remove(id, true))
+    );
+    assert_eq!(View::parse(&button(&card.keyboard, "Back")), Some(view));
+    assert!(view.details(&rows, rows[0].id(), 42, &service).text.contains("Size unavailable"));
+}
+
+#[tokio::test]
 async fn browser_actions_follow_the_selected_hash_and_preserve_navigation() {
     let mock = MockDownloads::default();
     let service = mock.service(&[
