@@ -31,6 +31,24 @@ device control to the router-local Keenetic CLI. Adapter implementations determi
 the exact runtime operations; configuration never accepts arbitrary chat-provided
 commands.
 
+## Logging
+
+Routerbot reads logging settings from the process environment at startup.
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `RUST_LOG` | `info` | Use `warn` for quieter operation or `info,routerbot_chat_telegram=debug` for update and access decisions. |
+| `ROUTERBOT_LOG_TARGET` | `stderr` | Use `syslog` on Unix for a local datagram socket. |
+| `ROUTERBOT_SYSLOG_SOCKET` | `/dev/log` | Set the local socket path for syslog. Failed sends fall back to stderr. |
+
+Startup reports the version, enabled permissions, whether socket bindings
+are set and the number of configured groups. A polling start message means
+an attempt has begun. Send `/status` privately at debug level to confirm receipt.
+Polling failures distinguish network errors, token rejection, rate limiting
+and competing pollers. Diagnostics omit message text, account IDs, credentials
+and raw backend responses. Dependency logs are suppressed even at trace level.
+CLI output and startup errors can still appear in the terminal.
+
 ## Transmission
 
 Select the protocol on each `transmission.rpc` adapter.
@@ -50,6 +68,10 @@ then falls back to `/opt/etc/routerbot/config.yaml`. Use `--check-config` to loa
 file, resolve referenced secrets, and construct enabled adapters without contacting
 Telegram. Transmission `username_env` and `password_env` must either both be set or
 both be omitted.
+
+For HTTP 401, check both credential references and the account password.
+For 403, check account permissions and RPC access rules. For 404, verify the
+RPC path. A normal HTTP 409 session challenge is handled automatically.
 
 ## Run locally against k3s
 

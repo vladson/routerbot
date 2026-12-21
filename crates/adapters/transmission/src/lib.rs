@@ -116,7 +116,7 @@ impl DownloadControl for TransmissionRpcAdapter {
     fn add(&self, source: TorrentSource) -> BoxFuture<'_, Result<DownloadId, AppError>> {
         Box::pin(async move {
             let response =
-                self.client.torrent_add(add_arguments(source)?).await.map_err(capability_error)?;
+                self.client.torrent_add(add_arguments(source)?).await.map_err(legacy_error)?;
             ensure_success(&response.result)?;
 
             let torrent = match response.arguments {
@@ -149,7 +149,7 @@ impl DownloadControl for TransmissionRpcAdapter {
                     None,
                 )
                 .await
-                .map_err(capability_error)?;
+                .map_err(legacy_error)?;
             ensure_success(&response.result)?;
 
             response.arguments.torrents.iter().map(map_torrent).collect()
@@ -162,7 +162,7 @@ impl DownloadControl for TransmissionRpcAdapter {
                 .client
                 .torrent_action(TorrentAction::Stop, vec![Id::Hash(id.as_str().to_owned())])
                 .await
-                .map_err(capability_error)?;
+                .map_err(legacy_error)?;
             ensure_success(&response.result)
         })
     }
@@ -173,7 +173,7 @@ impl DownloadControl for TransmissionRpcAdapter {
                 .client
                 .torrent_remove(vec![Id::Hash(id.as_str().to_owned())], delete_data)
                 .await
-                .map_err(capability_error)?;
+                .map_err(legacy_error)?;
             ensure_success(&response.result)
         })
     }
@@ -204,7 +204,7 @@ fn ensure_success(result: &str) -> Result<(), AppError> {
     if result == "success" {
         Ok(())
     } else {
-        Err(capability_error(format!("Transmission RPC failed: {result}")))
+        Err(diagnostic("Transmission rejected the RPC request"))
     }
 }
 
@@ -297,6 +297,49 @@ fn map_state(
         TorrentStatus::Downloading => DownloadState::Downloading,
         TorrentStatus::Seeding => DownloadState::Seeding,
     })
+}
+
+fn legacy_error(error: Box<dyn std::error::Error + Send + Sync>) -> AppError {
+    match error.downcast::<reqwest::Error>() {
+        Ok(error) => request_error(&error),
+        Err(error) if error.is::<transmission_rpc::TransError>() => {
+            http_error(reqwest::StatusCode::CONFLICT)
+        }
+        Err(_) => diagnostic("Transmission RPC session negotiation failed"),
+    }
+}
+
+fn request_error(error: &reqwest::Error) -> AppError {
+    if let Some(status) = error.status() {
+        return http_error(status);
+    }
+    diagnostic(if error.is_timeout() {
+        "Transmission request timed out"
+    } else if error.is_connect() {
+        "Transmission connection failed, check the RPC host and port"
+    } else if error.is_decode() {
+        "Invalid Transmission response, check the RPC endpoint and protocol"
+    } else {
+        "Transmission HTTP request failed"
+    })
+}
+
+fn http_error(status: reqwest::StatusCode) -> AppError {
+    let reason = match status.as_u16() {
+        401 => "authentication failed, check the configured username and password",
+        403 => "access denied, check RPC permissions",
+        404 => "RPC endpoint not found, check the configured path",
+        409 => "RPC session negotiation failed",
+        429 => "rate limit reached",
+        _ => "request failed",
+    };
+    diagnostic(format!("Transmission {reason} (HTTP {})", status.as_u16()))
+}
+
+// Log here because partial status reads can absorb the error.
+fn diagnostic(message: impl Display) -> AppError {
+    log::error!("{message}");
+    capability_error(message)
 }
 
 fn capability_error(error: impl Display) -> AppError {
@@ -551,6 +594,39 @@ mod tests {
         calls: usize,
         reply: impl Fn(&str) -> String + Send + 'static,
     ) -> (String, thread::JoinHandle<Vec<String>>) {
+        rpc_server_status(calls, "200 OK", reply)
+    }
+
+    #[tokio::test]
+    async fn both_protocols_identify_http_errors_without_echoing_bodies() {
+        for (status, expected) in [
+            ("401 Unauthorized", "authentication failed"),
+            ("403 Forbidden", "access denied"),
+            ("404 Not Found", "endpoint not found"),
+            ("502 Bad Gateway", "HTTP 502"),
+        ] {
+            for modern in [false, true] {
+                let (endpoint, server) =
+                    rpc_server_status(1, status, |_| "<html>private</html>".into());
+                let result = if modern {
+                    JsonRpcAdapter::new(&endpoint, None).unwrap().list().await
+                } else {
+                    TransmissionRpcAdapter::new(&endpoint, None).unwrap().list().await
+                };
+                server.join().unwrap();
+                let message = result.unwrap_err().to_string();
+                assert!(message.contains(expected), "{message}");
+                assert!(message.contains(&status[..3]));
+                assert!(!message.contains("private") && !message.contains(&endpoint));
+            }
+        }
+    }
+
+    fn rpc_server_status(
+        calls: usize,
+        status: &'static str,
+        reply: impl Fn(&str) -> String + Send + 'static,
+    ) -> (String, thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("mock listener should bind");
         let address = listener.local_addr().expect("mock address should be available");
         listener.set_nonblocking(true).unwrap();
@@ -586,7 +662,7 @@ mod tests {
                     let success_body =
                         reply(requests.last().unwrap().split_once("\r\n\r\n").unwrap().1);
                     let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         success_body.len(),
                         success_body
                     );

@@ -44,20 +44,20 @@ impl JsonRpcAdapter {
             request.send()
         };
         let cached = self.session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        let mut response = send(cached).await.map_err(|e| capability_error(e.without_url()))?;
+        let mut response = send(cached).await.map_err(|e| super::request_error(&e))?;
         if response.status() == StatusCode::CONFLICT {
             let mut session = response
                 .headers()
                 .get(SESSION)
                 .cloned()
-                .ok_or_else(|| capability_error("Missing Transmission session header"))?;
+                .ok_or_else(|| super::http_error(StatusCode::CONFLICT))?;
             session.set_sensitive(true);
             *self.session.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Some(session.clone());
-            response = send(Some(session)).await.map_err(|e| capability_error(e.without_url()))?;
+            response = send(Some(session)).await.map_err(|e| super::request_error(&e))?;
         }
         if !response.status().is_success() {
-            return Err(capability_error(format!("Transmission HTTP {}", response.status())));
+            return Err(super::http_error(response.status()));
         }
         let mut reply = response.json::<Value>().await.map_err(|_| invalid_reply())?;
         if reply["jsonrpc"] != "2.0" || reply["id"] != 1 {
@@ -65,7 +65,7 @@ impl JsonRpcAdapter {
         }
         if let Some(error) = reply.get("error") {
             let code = error["code"].as_i64().ok_or_else(invalid_reply)?;
-            return Err(capability_error(format!("Transmission JSON-RPC error {code}")));
+            return Err(super::diagnostic(format!("Transmission JSON-RPC error {code}")));
         }
         if !reply["result"].is_object() {
             return Err(invalid_reply());
@@ -75,7 +75,7 @@ impl JsonRpcAdapter {
 }
 
 fn invalid_reply() -> AppError {
-    capability_error("Invalid Transmission JSON-RPC response")
+    super::diagnostic("Invalid Transmission JSON-RPC response")
 }
 
 #[derive(Deserialize)]

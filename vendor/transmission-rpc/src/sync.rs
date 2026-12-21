@@ -769,7 +769,7 @@ impl SharableTransClient {
 
                 debug!("Retrying with a new Transmission session.");
             } else {
-                let rpc_response: RpcResponse<RS> = rsp.json().await?;
+                let rpc_response: RpcResponse<RS> = rsp.error_for_status().map_err(reqwest::Error::without_url)?.json().await?;
 
                 return Ok(rpc_response);
             }

@@ -1658,6 +1658,7 @@ version = "0.4.1"
 dependencies = [
  "anyhow",
  "env_logger",
+ "log",
  "openssl",
  "routerbot-adapter-command",
  "routerbot-adapter-dlna-k8s",
@@ -1718,6 +1719,7 @@ name = "routerbot-adapter-transmission"
 version = "0.4.1"
 dependencies = [
  "base64 0.23.1",
+ "log",
  "reqwest",
  "routerbot-app",
  "routerbot-core",

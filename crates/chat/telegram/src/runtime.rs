@@ -88,13 +88,56 @@ impl TelegramAdapter {
 
     /// Runs the Telegram adapter using long polling until it is stopped.
     pub async fn run_long_polling(self) {
-        if menu::register(&self.bot).await.is_err() {
-            log::warn!("Could not register the private Telegram menu. /start is still available.");
+        let _ = self.try_run_long_polling().await;
+    }
+
+    /// Starts polling and returns a sanitized startup error.
+    ///
+    /// # Errors
+    /// Returns a static diagnostic if Telegram cannot verify the bot profile.
+    pub async fn try_run_long_polling(self) -> Result<(), &'static str> {
+        log::info!("Starting Telegram long polling");
+        if let Err(error) = menu::register(&self.bot).await {
+            log::warn!(
+                "Private menu registration failed: {}. /start is still available.",
+                telegram_error(&error)
+            );
         }
+        let listener = teloxide::update_listeners::polling_default(self.bot.clone()).await;
         let mut dispatcher = Dispatcher::builder(self.bot, handler_tree())
             .dependencies(teloxide::dptree::deps![self.state])
+            .error_handler(Arc::new(|error: HandlerError| async move {
+                let reason = error
+                    .downcast_ref::<teloxide::RequestError>()
+                    .map_or("internal handler error", telegram_error);
+                log::error!("Telegram update failed: {reason}");
+            }))
             .build();
-        dispatcher.dispatch().await;
+        let errors = Arc::new(|error: teloxide::RequestError| async move {
+            log::warn!("Telegram polling error: {}", telegram_error(&error));
+        });
+        dispatcher.try_dispatch_with_listener(listener, errors).await.map_err(|error| {
+            let reason = telegram_error(&error);
+            log::error!("Telegram bot profile lookup failed: {reason}");
+            reason
+        })?;
+        log::info!("Telegram polling stopped");
+        Ok(())
+    }
+}
+
+fn telegram_error(error: &teloxide::RequestError) -> &'static str {
+    use teloxide::{ApiError, RequestError};
+    match error {
+        RequestError::Api(ApiError::InvalidToken) => "Telegram rejected the bot token",
+        RequestError::Api(ApiError::TerminatedByOtherGetUpdates) => {
+            "another process is polling with this token"
+        }
+        RequestError::Network(e) if e.is_timeout() => "Telegram request timed out",
+        RequestError::Network(_) => "network error, check Telegram routing, DNS and TLS",
+        RequestError::RetryAfter(_) => "Telegram rate limit reached",
+        RequestError::InvalidJson { .. } => "invalid Telegram response",
+        _ => "Telegram request failed",
     }
 }
 
@@ -146,11 +189,15 @@ async fn group_access(
     chat: &Chat,
     user: &User,
 ) -> bool {
+    if me.can_read_all_group_messages {
+        log::debug!("Group access denied: enable Telegram privacy mode");
+        return false;
+    }
     if !(chat.is_group() || chat.is_supergroup())
-        || me.can_read_all_group_messages
         || user.is_bot
         || !policy.is_allowed(chat.id.0, Some(user.id.0))
     {
+        log::debug!("Group access denied by policy");
         return false;
     }
     if !policy.requires_membership(chat.id.0) {
@@ -161,7 +208,9 @@ async fn group_access(
         log::warn!("Could not verify Telegram group membership. Access denied.");
         return false;
     };
-    member.user.id == user.id && member.kind.is_present()
+    let present = member.user.id == user.id && member.kind.is_present();
+    log::debug!("Group membership verified={present}");
+    present
 }
 
 async fn handle_message(
@@ -170,6 +219,7 @@ async fn handle_message(
     message: Message,
     state: Arc<RuntimeState>,
 ) -> HandlerResult {
+    log::debug!("Telegram message received, private={}", message.chat.is_private());
     let user_id = message.from.as_ref().map(|user| user.id.0);
     let allowed = if message.chat.is_private() {
         state.access_policy.is_allowed(message.chat.id.0, user_id)
@@ -177,12 +227,16 @@ async fn handle_message(
         let Some(sender) = message.from.as_ref() else { return Ok(()) };
         if message.sender_chat.is_some()
             || !message.text().is_some_and(|text| addressed_to(text, me.username()))
-            || !group_access(&bot, &me, &state.access_policy, &message.chat, sender).await
         {
+            log::debug!("Ignoring anonymous or unaddressed group message");
+            return Ok(());
+        }
+        if !group_access(&bot, &me, &state.access_policy, &message.chat, sender).await {
             return Ok(());
         }
         true
     };
+    log::debug!("Telegram message access allowed={allowed}");
     if let Some(document) = message.document() {
         if !upload::is_torrent(document.file_name.as_deref()) {
             return Ok(());
@@ -466,6 +520,7 @@ fn checked_callback(
     let keyboard =
         keyboard.filter(|kb| has_button(kb, data)).ok_or("This button is no longer available.")?;
     menu::check_owner(keyboard, user)?;
+    log::debug!("Telegram callback passed access and button validation");
     Ok(callback)
 }
 
@@ -482,6 +537,7 @@ async fn handle_callback(
     query: CallbackQuery,
     state: Arc<RuntimeState>,
 ) -> HandlerResult {
+    log::debug!("Telegram callback received");
     let Some(message) = query.message.as_ref() else {
         answer_callback(&bot, query, "Confirmation is no longer available.", true).await?;
         return Ok(());
@@ -512,6 +568,7 @@ async fn handle_callback(
         Ok(callback) => callback,
         Err(reason) => return answer_callback(&bot, query, reason, true).await,
     };
+
     let confirm = match callback {
         Callback::Menu(action) => return menu::tap(&bot, &me, query, &state, action).await,
         Callback::Remove(id, delete_data) => {
@@ -678,8 +735,17 @@ async fn send_app_error(
 }
 
 fn log_app_error(error: &AppError) {
-    if !matches!(error, AppError::Unauthorized { .. }) {
-        log::error!("Telegram command failed: {error}");
+    match error {
+        AppError::Unauthorized { permission } => {
+            log::debug!("Telegram permission denied: {permission:?}");
+        }
+        AppError::CapabilityFailed { capability, .. } => {
+            log::error!("Telegram command failed: {capability:?}");
+        }
+        AppError::MissingCapability { capability } => {
+            log::warn!("Telegram capability unavailable: {capability:?}");
+        }
+        AppError::WorkloadRejected { .. } => log::warn!("Telegram workload operation rejected"),
     }
 }
 
@@ -689,6 +755,9 @@ async fn answer_callback(
     text: &'static str,
     show_alert: bool,
 ) -> HandlerResult {
+    if text == ACCESS_DENIED {
+        log::debug!("Telegram callback access denied");
+    }
     bot.answer_callback_query(query.id).text(text).show_alert(show_alert).await?;
     Ok(())
 }
@@ -706,6 +775,19 @@ async fn clear_keyboard(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn telegram_errors_do_not_echo_response_data() {
+        let error = teloxide::RequestError::InvalidJson {
+            source: std::sync::Arc::new(serde_json::from_str::<bool>("private").unwrap_err()),
+            raw: "private".into(),
+        };
+        assert_eq!(super::telegram_error(&error), "invalid Telegram response");
+        assert!(
+            super::telegram_error(&teloxide::ApiError::TerminatedByOtherGetUpdates.into())
+                .contains("another process")
+        );
+    }
+
     use super::*;
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
