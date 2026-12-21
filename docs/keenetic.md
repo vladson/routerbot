@@ -39,11 +39,11 @@ includes `mipsel-3.4_kn`. Download into a fresh directory on the router.
 Installation does not start the service.
 
 ```sh
-release=https://github.com/vladson/routerbot/releases/download/v0.4.1
-wget "$release/routerbot_0.4.1_mipsel-3.4_kn.ipk" &&
+release=https://github.com/vladson/routerbot/releases/download/v0.4.2
+wget "$release/routerbot_0.4.2_mipsel-3.4_kn.ipk" &&
 wget "$release/SHA256SUMS" &&
 sha256sum -c SHA256SUMS &&
-/opt/bin/opkg install ./routerbot_0.4.1_mipsel-3.4_kn.ipk
+/opt/bin/opkg install ./routerbot_0.4.2_mipsel-3.4_kn.ipk
 ```
 
 After a successful first install, create the environment file. On upgrades

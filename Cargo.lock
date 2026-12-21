@@ -1654,7 +1654,7 @@ dependencies = [
 
 [[package]]
 name = "routerbot"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -1675,7 +1675,7 @@ dependencies = [
 
 [[package]]
 name = "routerbot-adapter-command"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "routerbot-app",
  "routerbot-core",
@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "routerbot-adapter-dlna-k8s"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "routerbot-adapter-kubernetes",
  "routerbot-app",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "routerbot-adapter-keenetic"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "routerbot-app",
  "routerbot-core",
@@ -1701,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "routerbot-adapter-kubernetes"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "http",
  "http-body-util",
@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "routerbot-adapter-transmission"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "base64 0.23.1",
  "log",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "routerbot-app"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "routerbot-core",
  "thiserror",
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "routerbot-chat-telegram"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "log",
  "openssl",
@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "routerbot-config"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde",
  "serde-saphyr 1.1.0",
@@ -1763,7 +1763,7 @@ dependencies = [
 
 [[package]]
 name = "routerbot-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "thiserror",
 ]
