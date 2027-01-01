@@ -11,7 +11,7 @@ repository.workspace = true
 log = "=0.4.35"
 anyhow = "=1.0.105"
 env_logger = "=0.11.9"
-openssl = { version = "=0.10.82", features = ["vendored"] }
+openssl = { version = "=0.10.83", features = ["vendored"] }
 routerbot-app = { version = "0.4.2", path = "../app" }
 routerbot-core = { version = "0.4.2", path = "../core" }
 routerbot-config = { version = "0.4.2", path = "../config" }
