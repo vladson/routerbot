@@ -32,6 +32,6 @@ features = ["time", "sync"]
 
 [dev-dependencies]
 tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread"] }
-http = "=1.5.0"
+http = "=1.6.0"
 http-body-util = "=0.1.4"
 tower = { version = "=0.5.3", features = ["util"] }
