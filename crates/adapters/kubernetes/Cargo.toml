@@ -27,11 +27,11 @@ features = ["earliest"]
 version = "=1.0.157"
 
 [dependencies.tokio]
-version = "=1.54.2"
+version = "=1.55.1"
 features = ["time", "sync"]
 
 [dev-dependencies]
-tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "=1.55.1", features = ["macros", "rt-multi-thread"] }
 http = "=1.5.0"
 http-body-util = "=0.1.4"
 tower = { version = "=0.5.3", features = ["util"] }
